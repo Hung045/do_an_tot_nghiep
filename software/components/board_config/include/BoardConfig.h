@@ -13,15 +13,15 @@
 #define DEMO_HEADLIGHT_PWM_GPIO      GPIO_NUM_25
 #define DEMO_RELAY_GPIO              GPIO_NUM_27
 
-// Positional MG90S, using the pulse mapping verified in mg90s_bench.
-// Command range 50..130 degrees; calibrate actual angles and mechanical clearance.
-// Independent LEDC timer at 50 Hz; center 1500 us, nominal limits 1278..1722 us.
+// Positional MG90S, using a nominal pulse mapping; confirm actual angles on hardware.
+// Independent LEDC timer at 50 Hz; nominal 0..180 degrees maps to 500..2500 us.
+// Center is 1500 us. Calibrate actual angles and mechanical clearance.
 #define DEMO_HEADLIGHT_SERVO_GPIO     GPIO_NUM_26
 #define DEMO_SERVO_CENTER_DEG         90.0F
-#define DEMO_SERVO_MIN_DEG            50.0F
-#define DEMO_SERVO_MAX_DEG            130.0F
-#define DEMO_SERVO_MIN_PULSE_US       1000U
-#define DEMO_SERVO_MAX_PULSE_US       2000U
+#define DEMO_SERVO_MIN_DEG            0.0F
+#define DEMO_SERVO_MAX_DEG            180.0F
+#define DEMO_SERVO_MIN_PULSE_US       500U
+#define DEMO_SERVO_MAX_PULSE_US       2500U
 #define DEMO_SERVO_GAIN               1.0F
 #define DEMO_SERVO_DIRECTION          -1
 #define DEMO_SERVO_ROLL_ZERO_DEG      0.0F
