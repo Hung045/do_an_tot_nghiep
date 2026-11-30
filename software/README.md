@@ -358,8 +358,8 @@ suspected damaged I2C modules disconnected during initial servo tests.
 
 Defaults in `BoardConfig.h`:
 
-- Center command 90 degrees; range 50..130 degrees. Mapping uses 1000..2000 us
-  for nominal 0..180 degrees, giving a restricted initial pulse range around
+- Center command 90 degrees; range 50..130 degrees. Mapping uses 500..2500 us
+  for nominal 0..180 degrees (relative -90..+90, center 0), giving an operating pulse range of approximately 1056..1944 us around
   1500 us. Actual angle depends on the servo; calibrate without forcing stops.
 - Gain 1, direction -1, zero offset 0 degrees; center entry at 0.5 degrees,
   exit at 1 degree, 40 ms servo filter, maximum command rate 50 degrees/second.

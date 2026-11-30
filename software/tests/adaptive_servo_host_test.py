@@ -27,7 +27,7 @@ using TickType_t=uint32_t;
     "BoardConfig.h": """#pragma once
 #include "esp_err.h"
 #include "driver/i2c.h"
-#define GPIO_NUM_14 14
+#define GPIO_NUM_26 26
 #define I2C_NUM_0 0
 namespace BoardI2c {
 inline int initialize(int) { return 0; }
@@ -75,7 +75,7 @@ int ledc_timer_config(const ledc_timer_config_t* t) {
  return timerError?ESP_FAIL:ESP_OK;
 }
 int ledc_channel_config(const ledc_channel_config_t* c) {
- assert(c->gpio_num==14 && c->channel==2 && c->timer_sel==2);
+ assert(c->gpio_num==26 && c->channel==2 && c->timer_sel==2);
  duty=c->duty; assert(duty==4915); return ESP_OK;
 }
 int ledc_set_duty(int,int ch,uint32_t d){assert(ch==2); duty=d; return pwmError?ESP_FAIL:ESP_OK;}
@@ -93,6 +93,19 @@ int BoardI2c::writeRead(int port,uint8_t,const uint8_t* reg,size_t,uint8_t* out,
  return 0;
 }
 int main(){
+ {
+  AdaptiveServo boundary;
+  assert(boundary.initialize()==ESP_OK);
+  for(float roll : {79.0F, -79.0F}) {
+   assert(boundary.update(roll,true,false,20)==ESP_OK && boundary.tracking());
+  }
+  for(float roll : {80.0F, -80.0F, 90.0F, -90.0F}) {
+   assert(boundary.update(roll,true,false,20)==ESP_OK);
+   assert(!boundary.tracking() && boundary.targetDegrees()==90);
+  }
+  assert(boundary.update(70,true,true,20)==ESP_OK);
+  assert(!boundary.tracking() && boundary.targetDegrees()==90);
+ }
  AdaptiveServo s;
  assert(s.update(0,true,false,20)==ESP_ERR_INVALID_STATE);
  timerError=true;assert(s.initialize()==ESP_FAIL && !s.isReady());timerError=false;
@@ -104,10 +117,11 @@ int main(){
   assert(s.update(45,true,false,20)==ESP_OK);
   assert(std::fabs(s.angleDegrees()-previous)<=1.001F);previous=s.angleDegrees();
  }
- assert(std::fabs(s.angleDegrees()-50.0F)<0.251F && std::fabs(s.targetDegrees()-50.0F)<0.251F);
+ assert(std::fabs(s.angleDegrees()-45.0F)<0.251F && std::fabs(s.targetDegrees()-45.0F)<0.251F);
+ assert(std::fabs(duty * 20000.0F / 65536.0F - 1000.0F) < 3.0F);
  for(int i=0;i<150;i++)s.update(-45,true,false,20);
- assert(std::fabs(s.angleDegrees()-130.0F)<0.251F && std::fabs(s.targetDegrees()-130.0F)<0.251F);
- // Return from saturation must use absolute roll, not a clipped accumulator.
+ assert(std::fabs(s.angleDegrees()-135.0F)<0.251F && std::fabs(s.targetDegrees()-135.0F)<0.251F);
+ assert(std::fabs(duty * 20000.0F / 65536.0F - 2000.0F) < 3.0F);
  for(int i=0;i<200;i++)s.update(-10,true,false,20);
  assert(std::fabs(s.angleDegrees()-100)<0.251F);
  s.update(-45,true,true,20);assert(!s.tracking() && s.targetDegrees()==90);
@@ -151,7 +165,8 @@ int main(){
  for(int i=0;i<200;i++)s.update(-10,true,false,20);
  assert(std::fabs(s.angleDegrees()-100)<0.251F);
  s.update(std::numeric_limits<float>::quiet_NaN(),true,false,20);assert(!s.tracking());
- s.update(65,true,false,20);assert(!s.tracking());
+ s.update(65,true,false,20);assert(s.tracking());
+ s.update(85,true,false,20);assert(!s.tracking());
  previous=s.angleDegrees();s.update(-45,true,false,10000);
  assert(std::fabs(s.angleDegrees()-previous)<=3.001F);
  pwmError=true; assert(s.update(-45,true,false,20)==ESP_FAIL);
