@@ -74,8 +74,8 @@
 #define DEMO_BATTERY_NOMINAL_MILLIVOLTS  11100
 #define DEMO_BATTERY_FULL_MILLIVOLTS     12600
 
-// Relay module is active-low; verify against the actual module before use.
-#define DEMO_RELAY_ACTIVE_LEVEL          0
+// Relay module is active-high; verify against the actual module before use.
+#define DEMO_RELAY_ACTIVE_LEVEL          1
 
 // Diagnostic frequency for the LR7843 module; confirm output on hardware.
 #define DEMO_PWM_FREQUENCY_HZ            1000
