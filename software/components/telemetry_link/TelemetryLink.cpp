@@ -1,4 +1,6 @@
+#include "VehicleClock.h"
 #include "TelemetryLink.h"
+#include "BatteryTelemetryJson.h"
 
 #include <cstdio>
 #include <cmath>
@@ -170,19 +172,20 @@ esp_err_t TelemetryLink::publishTelemetry(const TelemetryRecord &record,
                                            const GpsDiagnostics &gpsDiagnostics,
                                            bool mpuValid,
                                            bool eepromWriteOk,
-                                           const LightingTelemetry &lighting)
+                                           const LightingTelemetry &lighting,
+                                           const BatteryTelemetry &battery)
 {
     const esp_mqtt_client_handle_t client = mqttClient_.load();
     if (client == nullptr || !mqttConnected_.load()) {
         return ESP_ERR_INVALID_STATE;
     }
 
-    char payload[1536] = {};
+    char payload[2048] = {};
     char lightPayload[384] = {};
     const int lightLength = std::snprintf(lightPayload, sizeof(lightPayload),
-        "{\"output_valid\":%s,\"ambient_lux\":%.1f,\"duty_pct\":%lu,\"fault_blink\":%s,"
-        "\"servo_ready\":%s,\"servo_tracking\":%s,\"roll_valid\":%s,\"roll_deg\":%.1f,"
-        "\"servo_cmd_deg\":%.1f,\"servo_target_deg\":%.1f}",
+        "{\"output_valid\":%s,\"ambient_lux\":%.0f,\"duty_pct\":%lu,\"fault_blink\":%s,"
+        "\"servo_ready\":%s,\"servo_tracking\":%s,\"roll_valid\":%s,\"roll_deg\":%.0f,"
+        "\"servo_cmd_deg\":%.0f,\"servo_target_deg\":%.0f}",
         lighting.outputValid ? "true" : "false",
         static_cast<double>(std::isfinite(lighting.ambientLux) ? lighting.ambientLux : -1.0F),
         static_cast<unsigned long>(lighting.dutyPercent), lighting.faultBlink ? "true" : "false",
@@ -202,7 +205,7 @@ esp_err_t TelemetryLink::publishTelemetry(const TelemetryRecord &record,
                      longitude, sizeof(longitude));
     const bool mpuReadingValid = mpuAvailable && mpuValid && std::isfinite(record.tiltDegrees);
     if (mpuReadingValid) {
-        std::snprintf(tilt, sizeof(tilt), "%.2f", static_cast<double>(record.tiltDegrees));
+        std::snprintf(tilt, sizeof(tilt), "%.0f", static_cast<double>(record.tiltDegrees));
     } else {
         std::snprintf(tilt, sizeof(tilt), "null");
     }
@@ -215,6 +218,11 @@ esp_err_t TelemetryLink::publishTelemetry(const TelemetryRecord &record,
         std::snprintf(voltage, sizeof(voltage), "null");
         std::snprintf(current, sizeof(current), "null");
     }
+    char batteryPayload[256] = {};
+    const int batteryLength = formatBatteryTelemetry(
+        batteryPayload, sizeof(batteryPayload), battery, powerReadingValid);
+    if (batteryLength < 0 || static_cast<size_t>(batteryLength) >= sizeof(batteryPayload))
+        return ESP_ERR_INVALID_SIZE;
     const int payloadLength = std::snprintf(
         payload,
         sizeof(payload),
@@ -225,7 +233,7 @@ esp_err_t TelemetryLink::publishTelemetry(const TelemetryRecord &record,
         "\"latitude_deg\":%s,\"longitude_deg\":%s,"
         "\"speed_mps\":%.2f,\"satellites\":%lu,"
         "\"gps_status\":\"%s\",\"gps_rx_bytes\":%lu,\"gps_nmea_ok\":%lu,"
-        "\"gps_rejected\":%lu,\"gps_rx_age_ms\":%ld,\"gps_nmea_age_ms\":%ld,\"lighting\":%s}\n",
+        "\"gps_rejected\":%lu,\"gps_rx_age_ms\":%ld,\"gps_nmea_age_ms\":%ld,\"lighting\":%s,\"battery\":%s}\n",
         static_cast<unsigned long>(record.uptimeMilliseconds),
         mpuAvailable ? "true" : "false",
         mpuReadingValid ? "true" : "false",
@@ -249,7 +257,7 @@ esp_err_t TelemetryLink::publishTelemetry(const TelemetryRecord &record,
         static_cast<unsigned long>(gpsDiagnostics.validSentences),
         static_cast<unsigned long>(gpsDiagnostics.rejectedSentences),
         static_cast<long>(gpsDiagnostics.rxAgeMs),
-        static_cast<long>(gpsDiagnostics.nmeaAgeMs), lightPayload);
+        static_cast<long>(gpsDiagnostics.nmeaAgeMs), lightPayload, batteryPayload);
     if (payloadLength < 0 || static_cast<size_t>(payloadLength) >= sizeof(payload)) {
         return ESP_ERR_INVALID_SIZE;
     }
@@ -329,6 +337,7 @@ void TelemetryLink::wifiEventHandler(
     }
 
     if (eventBase == IP_EVENT && eventId == IP_EVENT_STA_GOT_IP) {
+        VehicleClock::startNtp();
         const auto *event = static_cast<const ip_event_got_ip_t *>(eventData);
         ESP_LOGI(TAG, "Wi-Fi connected, IP=" IPSTR, IP2STR(&event->ip_info.ip));
         if (self->brokerUri_[0] == '\0') {

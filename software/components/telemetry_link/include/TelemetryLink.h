@@ -22,7 +22,8 @@ public:
                                const GpsDiagnostics &gpsDiagnostics,
                                bool mpuValid,
                                bool eepromWriteOk,
-                               const LightingTelemetry &lighting);
+                               const LightingTelemetry &lighting,
+                               const BatteryTelemetry &battery);
     esp_err_t publishMotorTelemetry(uint32_t uptimeMs, const char *phase, int raw,
                                     uint32_t throttlePercent, float filteredPercent,
                                     uint32_t dutyPermille, bool relayOn, const char *faultReason);

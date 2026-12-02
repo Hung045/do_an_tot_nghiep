@@ -55,7 +55,7 @@ esp_err_t AdaptiveServo::initialize()
     err = ledc_channel_config(&channel);
     if (err != ESP_OK) return err;
     ready_ = true;
-    ESP_LOGI("AdaptiveServo", "MG90S GPIO%d, 50 Hz, center=%.1f deg, limits=%.1f..%.1f deg (command only)",
+    ESP_LOGI("AdaptiveServo", "MG90S GPIO%d, 50 Hz, center=%.0f deg, limits=%.0f..%.0f deg (command only)",
              DEMO_HEADLIGHT_SERVO_GPIO, static_cast<double>(angle_),
              static_cast<double>(DEMO_SERVO_MIN_DEG), static_cast<double>(DEMO_SERVO_MAX_DEG));
     return ESP_OK;

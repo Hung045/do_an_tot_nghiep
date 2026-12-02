@@ -50,6 +50,7 @@ function updateGpsFreshness() {
   if (!lastSystemData) return;
   const stale = (performance.now() - lastSystemReceived) / 1000 >= STALE_AFTER_SECONDS;
   document.body.classList.toggle("sensors-stale", stale);
+  renderBattery(lastSystemData, stale);
   if (gpsMarker) gpsMarker.setOpacity(stale || !lastSystemData.gps_valid ? 0.45 : 1);
   if (stale) {
     show("lighting-freshness", "Dữ liệu cũ — chờ ESP32");
@@ -288,13 +289,13 @@ function renderLighting(data) {
   show("lighting-freshness", "Cập nhật từ ESP32");
   show("headlight-state", !data.output_valid ? "Không có lệnh hợp lệ" : data.fault_blink
     ? "Nhấp nháy cảnh báo" : data.ambient_lux < 0 ? "Bật dự phòng" : data.duty_pct > 0 ? "Bật" : "Tắt");
-  show("ambient-reading", data.ambient_lux < 0 ? "BH1750: chưa có số đo hợp lệ" : `Ánh sáng: ${data.ambient_lux.toFixed(1)} lux`);
+  show("ambient-reading", data.ambient_lux < 0 ? "BH1750: chưa có số đo hợp lệ" : `Ánh sáng: ${data.ambient_lux.toFixed(0)} lux`);
   show("headlight-duty", data.output_valid ? `Lệnh độ sáng: ${data.duty_pct}%` : "Lệnh độ sáng: không xác nhận");
-  show("servo-angle", data.servo_ready ? `${data.servo_cmd_deg.toFixed(1)}°` : "—");
+  show("servo-angle", data.servo_ready ? `${data.servo_cmd_deg.toFixed(0)}°` : "—");
   document.getElementById("servo-meter").value = data.servo_ready ? data.servo_cmd_deg : 90;
   show("servo-status", !data.servo_ready ? "PWM chưa sẵn sàng / lỗi" : data.servo_tracking ? "Bám theo góc nghiêng" : "Giữ / trở về giữa");
-  show("servo-target", data.servo_ready ? `Góc mục tiêu: ${data.servo_target_deg.toFixed(1)}°` : "Góc mục tiêu: —");
-  show("roll-angle", data.roll_valid ? `${data.roll_deg.toFixed(1)}°` : "—");
+  show("servo-target", data.servo_ready ? `Góc mục tiêu: ${data.servo_target_deg.toFixed(0)}°` : "Góc mục tiêu: —");
+  show("roll-angle", data.roll_valid ? `${data.roll_deg.toFixed(0)}°` : "—");
 }
 
 function validateSystemTelemetry(data) {
@@ -304,7 +305,8 @@ function validateSystemTelemetry(data) {
   const coordinatesValid = !data.gps_valid ||
     (Number.isFinite(data.latitude_deg) && data.latitude_deg >= -90 && data.latitude_deg <= 90 &&
      Number.isFinite(data.longitude_deg) && data.longitude_deg >= -180 && data.longitude_deg <= 180);
-  return flags.every(value => typeof value === "boolean") && coordinatesValid && validateLighting(data.lighting) &&
+  return flags.every(value => typeof value === "boolean") && coordinatesValid &&
+    validateLighting(data.lighting) && validateBattery(data.battery) &&
     (data.mpu_valid === undefined || (typeof data.mpu_valid === "boolean" &&
       (!data.mpu_valid || (data.mpu_available && Number.isFinite(data.tilt_deg))))) &&
     (data.eeprom_write_ok === undefined || (typeof data.eeprom_write_ok === "boolean" &&
@@ -319,8 +321,58 @@ function validateSystemTelemetry(data) {
     (data.current_ma === null || Number.isFinite(data.current_ma));
 }
 
+function validateBattery(data) {
+  if (data === undefined) return true; // Compatible with firmware without battery estimates.
+  if (!data || typeof data !== "object" || Array.isArray(data)) return false;
+  const percentOrNull = value => value === null ||
+    (Number.isFinite(value) && value >= 0 && value <= 100);
+  const dischargeValid = Number.isFinite(data.discharged_mah) && data.discharged_mah >= 0;
+  return percentOrNull(data.soc_pct) && percentOrNull(data.soh_pct) &&
+    ["unavailable", "voltage_estimate", "coulomb_count"].includes(data.soc_method) &&
+    typeof data.counting_valid === "boolean" &&
+    (data.discharged_mah === null || dischargeValid) &&
+    (!data.counting_valid || dischargeValid) &&
+    ((data.soc_method === "unavailable") === (data.soc_pct === null)) &&
+    (data.soc_method !== "unavailable" || !data.counting_valid) &&
+    (data.soc_method !== "coulomb_count" || data.counting_valid) &&
+    (data.current_scope !== "motor" || (!data.counting_valid && data.soc_method !== "coulomb_count")) &&
+    (data.current_scope === undefined || ["motor", "pack"].includes(data.current_scope));
+}
+
+function renderBattery(data, stale = false) {
+  const battery = data.battery;
+  const powerValid = data.power_available && data.power_valid !== false &&
+    Number.isFinite(data.bus_voltage_v) && Number.isFinite(data.current_ma);
+  const socValid = battery && battery.soc_pct !== null && powerValid && !stale;
+  const sohValid = battery && battery.soh_pct !== null;
+  show("battery-freshness", stale ? "Dữ liệu cũ — chờ ESP32" :
+    !battery ? "Firmware chưa gửi SOC/SOH" : !powerValid ? "Chưa có số đo nguồn hợp lệ" : "Cập nhật từ ESP32");
+  show("soc", socValid ? `${battery.soc_pct.toFixed(1)}%` : "—");
+  show("soc-status", stale ? "Mất cập nhật; tạm ẩn SOC" : !socValid ? "Chưa đủ dữ liệu" :
+    battery.soc_method === "voltage_estimate" ? "Ước tính theo điện áp" : "Ước tính theo dòng");
+  const meter = document.getElementById("soc-meter");
+  meter.hidden = !socValid;
+  meter.value = socValid ? battery.soc_pct : 0;
+  show("soh", sohValid ? `${battery.soh_pct.toFixed(1)}%` : "—");
+  show("soh-status", !sohValid ? "Chưa có dung lượng đo" : stale
+    ? "Theo dung lượng đã nhập; dữ liệu cũ" : "Theo dung lượng đã đo và nhập cấu hình");
+  show("battery-discharge", battery && powerValid && !stale && battery.counting_valid
+    ? `Lượng xả ghi nhận từ lúc bật nguồn: ${battery.discharged_mah.toFixed(1)} mAh`
+    : battery?.current_scope === "motor" ? "Chưa đo điện lượng toàn pin (chỉ đo motor)."
+      : "Điện lượng xả: chưa đủ dữ liệu liên tục");
+  show("battery-scope", battery?.current_scope === "motor"
+    ? "INA219 đo nhánh motor; SOC ước tính theo điện áp."
+    : battery?.current_scope === "pack" ? "INA219 đo dòng toàn bộ pin."
+      : "Chưa xác nhận phạm vi đo dòng pin.");
+  if (stale) {
+    show("power-reading", "—");
+    show("power-status", "Dữ liệu cũ — chờ ESP32");
+  }
+}
+
 function renderSystemTelemetry(data) {
   renderLighting(data.lighting);
+  renderBattery(data);
   lastSystemReceived = performance.now();
   lastSystemData = data;
   document.body.classList.remove("sensors-stale");
@@ -329,7 +381,7 @@ function renderSystemTelemetry(data) {
     ? (document.body.dataset.phase === "FAULT_LOCKED" ? "Tạm dừng đọc do khóa an toàn" : "MPU đang lỗi / phục hồi")
     : data.mpu_valid === undefined ? "Chưa xác nhận số đo (firmware cũ)" : "Đọc dữ liệu thành công");
   show("tilt", mpuValid
-    ? `${data.tilt_deg.toFixed(1)}°` : "—");
+    ? `${data.tilt_deg.toFixed(0)}°` : "—");
   const gpsStates = {
     INIT_ERROR: ["LỖI UART", "Không khởi tạo được cổng GPS"],
     NO_DATA: ["CHƯA CÓ DỮ LIỆU", "Kiểm tra nguồn, GND và TX GPS → D16"],

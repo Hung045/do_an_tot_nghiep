@@ -11,8 +11,9 @@
 | Đèn | Dưới 30 lux bật, trên 60 lux tắt, ở giữa giữ trạng thái; mất BH1750 thì bật dự phòng; khóa lỗi thì nhấp nháy |
 | Servo | Bù ngang tuyệt đối 1:1 theo roll kết hợp gyro + gia tốc kế: mục tiêu 90° − roll; tâm 90°, giới hạn 50–130° (bù danh định tối đa ±40°); về tâm khi roll sau lọc ≤0,5°, rời tâm khi ≥1° (trị tuyệt đối); giữ mục tiêu nếu thay đổi <0,25°; mất dữ liệu/khóa lỗi thì về tâm |
 | GPS | Đọc vị trí, hiển thị bản đồ; phân biệt không có UART, chưa có fix và dữ liệu cũ |
-| INA219 | Đo điện áp/dòng với shunt R100; chưa tính sức khỏe pin hoặc ngắt quá dòng |
-| EEPROM | Lưu vòng 512 bản ghi có CRC, đọc lại sau reset |
+| INA219 | Đo điện áp/dòng với shunt R100; hiện chỉ đo nhánh motor, chưa ngắt quá dòng |
+| SOC/SOH | Pin 18650 3S, nhãn 10000 mAh: SOC ước lượng thô theo điện áp 9,6–12,6 V; SOH chỉ tính khi nhập dung lượng thực đo, hiện chưa xác định; không đếm dòng nhánh motor thành dung lượng toàn pin |
+| EEPROM | 64 byte/bản, UTC từ NTP/GPS: 315 mẫu định kỳ, 5 phiên khởi động riêng (vị trí và giờ GPS hợp lệ đầu tiên), 128 sự kiện, 63 mẫu trước sự cố và 1 marker; đọc được JNL2 cũ; CRC + đọc lại sau ghi; PRE đóng băng qua reset đến khi gõ `eeprom arm` |
 | MQTT/web | Theo dõi trạng thái và cảnh báo; web không điều khiển xe; mất mạng không chặn task điều khiển |
 
 Trạng thái xe: `LOCKED → READY → RELAY_WAIT → RUNNING`.
@@ -30,13 +31,13 @@ chiếc đã quay nhiều vòng ở bài thử riêng chưa được xác nhận
 
 | Hạng mục | Giá trị hiện tại |
 |---|---|
-| Biến trở / motor / relay | GPIO34 / GPIO25 / GPIO27; relay kích mức thấp |
-| Đèn / MG90S | GPIO26 / GPIO14 |
+| Biến trở / motor / relay | GPIO33 (ADC1 kênh 5) / GPIO32 / GPIO26; GPIO26 qua C1815, mức cao ra lệnh đóng relay |
+| Đèn / MG90S | GPIO25 / GPIO27 |
 | MPU6050 | SDA21, SCL22; địa chỉ 0x68 |
 | BH1750 / INA219 / EEPROM | Chung SDA18, SCL19; địa chỉ 0x23 hoặc 0x5C / 0x40 / 0x50 |
 | GPS | TX GPS → GPIO16; RX GPS ← GPIO17; 9600 baud |
 | Điều khiển / dữ liệu trực tiếp | Khoảng 20 ms / 200 ms (5 Hz), thêm bản tin khi trạng thái đổi |
-| INA219 + EEPROM / Monitor | Task lưu trữ tối đa khoảng 1 Hz / log khoảng 1 Hz |
+| INA219 + EEPROM / Monitor | INA219 và mẫu định kỳ khoảng 1 Hz; sự kiện qua FIFO riêng; Monitor khoảng 1 Hz |
 | MQTT | `vehicle/motor`, `vehicle/telemetry`: QoS 0; `vehicle/event`: QoS 1; không retained |
 | Dữ liệu cũ | Web cảnh báo sau 5 giây không nhận; số đo nguồn quá 2,5 giây không còn hợp lệ |
 | Build | ESP32, ESP-IDF 5.5.5; kit hiện flash 4 MB, phân vùng ứng dụng 1 MB |
@@ -45,6 +46,14 @@ chiếc đã quay nhiều vòng ở bài thử riêng chưa được xác nhận
 Đơn vị chung: góc °, điện áp V, dòng mA, tốc độ m/s, thời gian ms.
 Dùng cờ hợp lệ và `null` cho số đo không hợp lệ theo schema hiện có; lux -1 là chưa biết.
 Trạng thái ghi EEPROM là kết quả hoàn tất gần nhất, không xác nhận từng bản tin web đã lưu.
+
+Nhật ký có BOOT (phiên + nguyên nhân reset), FIRST_FIX, START, chuyển trạng thái,
+mất/phục hồi MPU, CRASH và FAULT. Lưu vị trí GPS gần nhất kèm tuổi/cờ hợp lệ,
+ga/PWM, nguồn, tilt/roll, lệnh servo/đèn và mã lỗi. Uptime không phải ngày giờ thực;
+JNL3 lưu thêm UTC theo giây khi đã đồng bộ NTP/GPS, Excel hiển thị UTC+7.
+Gõ `eeprom dump` + Enter trong Monitor để xem CSV; hướng dẫn đầy đủ tại
+[docs/eeprom_journal.md](docs/eeprom_journal.md). Vùng EVENT ghi vòng riêng;
+PRE giữ sự cố đầu tiên cho đến khi người dùng mở lại, không tự bảo vệ mọi sự cố sau đó.
 
 ## 3. Kiểm thử trước khi coi là hoàn thành
 
@@ -56,6 +65,8 @@ Các ô dưới đây **chưa xác nhận đạt toàn bộ trên phiên bản h
 - [ ] Thay đổi ánh sáng và nghiêng MPU: đèn/servo hoạt động đúng, không kẹt cơ khí.
 - [ ] GPS có fix, mất fix, mất UART: Monitor và web phân biệt đúng.
 - [ ] INA219 được đối chiếu với đồng hồ; EEPROM ghi và đọc lại đúng sau reset.
+- [ ] BOOT/FIRST_FIX/START/FAULT ghi đúng; dump sau reset còn PRE đóng băng; thử `eeprom arm` sau khi đã xuất dữ liệu.
+- [ ] SOC trên Monitor/web ghi rõ ước lượng điện áp; SOH chưa đo hiện chưa xác định; mất số đo hoặc dữ liệu cũ thì SOC không còn hiển thị như dữ liệu mới.
 - [ ] Mất mạng/broker: điều khiển cục bộ tiếp tục, web báo cũ và cập nhật lại khi kết nối phục hồi.
 - [ ] Chạy cùng động cơ/servo: kiểm tra reset, timeout và độ trễ web; lưu log để đối chiếu.
 
@@ -69,7 +80,14 @@ web nhận dữ liệu. Đây chưa phải nghiệm thu độ ổn định toàn
 
 **Chưa giải quyết/kiểm chứng đầy đủ:** timeout MQTT, I2C lỗi khi tích hợp tải,
 INA219 gây lỗi bus và EEPROM báo MISSING trong các lần thử gần đây.
-Chưa có phản hồi relay/servo, đo RPM, bảo vệ quá dòng, SOC/SOH hoặc OTA.
+Chưa có phản hồi relay/servo, đo RPM, bảo vệ quá dòng hoặc OTA.
+SOC/SOH đã có phần mềm hiển thị nhưng chưa hiệu chuẩn/nghiệm thu trên pin thực:
+SOC hiện là thang điện áp tuyến tính, không phải đường cong xả của cell.
+SOH theo dung lượng = dung lượng thực đo / 10000 mAh × 100%, giới hạn 0–100%; chưa có số đo nên để trống.
+Chỉ bật tích phân dòng khi đo được toàn bộ dòng pin và biết SOC ban đầu;
+hiện tắt vì INA219 chỉ đo motor. Mất mẫu quá 2,5 giây hoặc đọc lỗi thì ngừng
+tích phân trong phiên chạy đó; đọc lại được sẽ dùng ước lượng điện áp.
+Không lưu/khôi phục SOC từ EEPROM; các giá trị này không thay thế BMS.
 
 **Đề xuất, chưa coi là đã triển khai:**
 
