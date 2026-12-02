@@ -157,7 +157,7 @@ esp_err_t CrashDetector::readTiltDegrees(float *tiltDegrees)
             1,
             data,
             sizeof(data),
-            pdMS_TO_TICKS(20));
+            pdMS_TO_TICKS(30));
         if (err != ESP_OK) {
             return err;
         }

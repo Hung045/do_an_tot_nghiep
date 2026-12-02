@@ -17,7 +17,7 @@ struct TelemetryRecord {
     float busVoltageVolts;
     float currentMilliamps;
     GpsFix gps;
-    bool crashDetected = false; // Latched event; serialized in existing EEPROM byte 29.
+    bool crashDetected = false; // Live latched event; legacy EEPROM used byte 29.
 };
 
 enum class VehicleEvent : uint8_t {
@@ -26,7 +26,7 @@ enum class VehicleEvent : uint8_t {
     SensorFault
 };
 
-// Live commands/status only; not part of the EEPROM record layout.
+// Live lighting telemetry. FlightRecorder selects fields for its own format.
 struct LightingTelemetry {
     bool outputValid = false;
     float ambientLux = -1.0F;
@@ -38,4 +38,15 @@ struct LightingTelemetry {
     float rollDegrees = 0.0F;
     float servoDegrees = 90.0F;
     float servoTargetDegrees = 90.0F;
+};
+
+// Live battery estimates only; not stored in the journal.
+// Negative values mean unknown. SOH requires externally measured capacity.
+struct BatteryTelemetry {
+    float socPercent = -1.0F;
+    float sohPercent = -1.0F;
+    float dischargedMah = -1.0F;
+    bool coulombCounting = false;
+    bool countingValid = false;
+    bool wholePackCurrent = false;
 };

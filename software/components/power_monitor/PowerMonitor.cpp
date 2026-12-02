@@ -149,7 +149,7 @@ esp_err_t PowerMonitor::read(PowerReading *reading)
     }
     // Failed reads must not leave old or plausible zero measurements behind.
     const float unknown = std::numeric_limits<float>::quiet_NaN();
-    *reading = {unknown, unknown, unknown, -1.0F};
+    *reading = {unknown, unknown, unknown, unknown};
     if (!initialized_ || currentLsbAmps_ <= 0.0F) {
         return ESP_ERR_INVALID_STATE;
     }
@@ -198,6 +198,6 @@ esp_err_t PowerMonitor::read(PowerReading *reading)
     reading->currentMilliamps = filteredCurrentMilliamps_;
     reading->powerMilliwatts =
         static_cast<float>(powerRaw) * currentLsbAmps_ * 20.0F * 1000.0F;
-    reading->stateOfChargePercent = -1.0F;
+    reading->rawCurrentMilliamps = rawCurrentMilliamps;
     return ESP_OK;
 }

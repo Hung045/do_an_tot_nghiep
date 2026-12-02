@@ -67,6 +67,7 @@ int BoardI2c::writeRead(int port,uint8_t addr,const uint8_t* d,size_t n,uint8_t*
 }
 void unknown(const PowerReading& p) {
  assert(std::isnan(p.busVoltageVolts) && std::isnan(p.currentMilliamps) && std::isnan(p.powerMilliwatts));
+ assert(std::isnan(p.rawCurrentMilliamps));
 }
 int main() {
  PowerMonitor m; PowerReading p={12,100,1200,50};
@@ -103,6 +104,8 @@ int main() {
  assert(std::abs(p.powerMilliwatts-100*20*lsb*1000)<0.01F);
  regs[4]=8192; assert(m.read(&p)==ESP_OK);
  assert(std::abs(p.currentMilliamps-(16384*lsb*1000*0.65F + 8192*lsb*1000*0.35F))<0.01F);
+ // Charge integration must receive this observation, not the display EMA.
+ assert(std::abs(p.rawCurrentMilliamps-8192*lsb*1000)<0.01F);
  regs[4]=0; assert(m.read(&p)==ESP_OK && p.currentMilliamps==0);
  regs[4]=16384;
  regs[2]|=1; assert(m.read(&p)==ESP_ERR_INVALID_STATE); unknown(p);
@@ -111,6 +114,7 @@ int main() {
  regs[5]=0; assert(m.read(&p)==ESP_ERR_INVALID_STATE); unknown(p);
  regs[5]=4194;
  regs[4]=0xC000; assert(m.read(&p)==ESP_OK && p.currentMilliamps<0);
+ assert(std::abs(p.rawCurrentMilliamps-(-16384*lsb*1000))<0.01F);
  for(int r:{2,4,3,5}) {
    failRead=r; assert(m.read(&p)==ESP_ERR_TIMEOUT); unknown(p);
    failRead=-1; assert(m.read(&p)==ESP_OK && std::abs(p.busVoltageVolts-12.0F)<0.001F);

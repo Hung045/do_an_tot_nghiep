@@ -1,4 +1,5 @@
 #include "GpsTracker.h"
+#include "GpsUtc.h"
 
 #include <algorithm>
 #include <cmath>
@@ -132,6 +133,7 @@ esp_err_t GpsTracker::initialize()
     lineLength_ = 0;
     hasFix_ = false;
     latestFix_ = {};
+    utcSeconds_ = 0;
     lastFixAt_ = lastSpeedAt_ = 0;
     initialized_ = true;
     ESP_LOGI("GpsTracker", "UART%d RX=%d <- GPS TX, TX=%d -> GPS RX, %d baud; waiting for NMEA",
@@ -161,6 +163,17 @@ GpsDiagnostics GpsTracker::diagnostics() const
         result.status = GpsStatus::FixOk;
     else result.status = GpsStatus::NoFix;
     return result;
+}
+
+uint32_t GpsTracker::fixAgeMs() const
+{
+    return hasFix_ ? static_cast<uint32_t>((xTaskGetTickCount() - lastFixAt_) * portTICK_PERIOD_MS) : UINT32_MAX;
+}
+
+uint32_t GpsTracker::utcSeconds() const
+{
+    const uint32_t age=(xTaskGetTickCount()-utcReceivedAt_)*portTICK_PERIOD_MS;
+    return utcSeconds_ && age<5000 ? utcSeconds_+age/1000 : 0;
 }
 
 esp_err_t GpsTracker::readFix(GpsFix *fix)
@@ -340,6 +353,10 @@ void GpsTracker::parseLine()
         latestFix_.latitudeDegrees = latitude;
         latestFix_.longitudeDegrees = longitude;
         latestFix_.speedMetersPerSecond = (speedValid && rawSpeedMps >= kMinValidSpeedMps) ? rawSpeedMps : 0.0F;
+        if (fieldCount>9) {
+            const uint32_t utc=parseGpsUtc(fields[1],fields[9]);
+            if(utc) {utcSeconds_=utc; utcReceivedAt_=xTaskGetTickCount();}
+        }
         lastSpeedAt_ = xTaskGetTickCount();
         latestFix_.valid = true;
         lastFixAt_ = xTaskGetTickCount();

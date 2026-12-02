@@ -8,7 +8,8 @@ struct PowerReading {
     float busVoltageVolts;
     float currentMilliamps;
     float powerMilliwatts;
-    float stateOfChargePercent;
+    // Sensor-averaged current before the display EMA; for charge integration.
+    float rawCurrentMilliamps;
 };
 
 class PowerMonitor {

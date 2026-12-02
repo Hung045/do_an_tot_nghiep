@@ -69,6 +69,34 @@
       </article>
     </section>
 
+    <section class="panel battery-panel" aria-labelledby="battery-title">
+      <div class="panel-heading">
+        <div><p class="eyebrow">PIN VÀ NGUỒN</p><h2 id="battery-title">Dung lượng và sức khỏe pin</h2></div>
+        <span id="battery-freshness" class="metric-footnote" role="status">Chưa có dữ liệu</span>
+      </div>
+      <div class="battery-grid">
+        <article>
+          <h3>Điện áp / dòng INA219</h3>
+          <strong id="power-reading" class="metric-value phase-value">—</strong>
+          <p id="power-status" class="metric-footnote">Chưa có dữ liệu</p>
+          <p id="battery-scope" class="metric-footnote">Chưa xác nhận phạm vi đo dòng pin.</p>
+        </article>
+        <article>
+          <h3>Dung lượng còn lại · SOC</h3>
+          <strong id="soc" class="metric-value">—</strong>
+          <meter id="soc-meter" min="0" max="100" value="0" aria-label="Phần trăm dung lượng pin ước tính" hidden></meter>
+          <p id="soc-status" class="metric-footnote">Chưa đủ dữ liệu</p>
+          <p id="battery-discharge" class="metric-footnote">Điện lượng đã dùng: chưa đủ dữ liệu liên tục</p>
+        </article>
+        <article>
+          <h3>Sức khỏe pin · SOH</h3>
+          <strong id="soh" class="metric-value">—</strong>
+          <p id="soh-status" class="metric-footnote">Chưa có dung lượng đo</p>
+        </article>
+      </div>
+      <p class="metric-footnote">SOC theo điện áp chỉ là ước tính, có thể thay đổi khi tải thay đổi. SOH cần dung lượng thực đo so với dung lượng danh định.</p>
+    </section>
+
     <section class="panel lighting-panel" aria-labelledby="lighting-title">
       <div class="panel-heading">
         <div><p class="eyebrow">ĐÈN PHA THÍCH ỨNG</p><h2 id="lighting-title">Ánh sáng và hướng chiếu</h2></div>
@@ -135,8 +163,6 @@
           <div><dt>Lệnh relay</dt><dd id="relay">—</dd></div>
           <div><dt>Thời gian hoạt động</dt><dd id="uptime">—</dd></div>
           <div><dt>Vị trí GPS dạng số</dt><dd id="gps-fix">—</dd></div>
-          <div><dt>INA219</dt><dd id="power-status">Chưa có dữ liệu</dd></div>
-          <div><dt>Điện áp / dòng</dt><dd id="power-reading">—</dd></div>
           <div><dt>EEPROM</dt><dd id="eeprom-status">Chưa có dữ liệu</dd></div>
           <div><dt>Broker WebSocket</dt><dd id="broker-address">—</dd></div>
           <div><dt>Topic</dt><dd>vehicle/#</dd></div>

@@ -10,9 +10,10 @@ ROOT=Path(__file__).resolve().parents[1]
 HEADERS={
  'esp_err.h': '''#pragma once
 using esp_err_t=int;
+inline const char* esp_err_to_name(int){return "test";}
 constexpr int ESP_OK=0,ESP_FAIL=-1,ESP_ERR_INVALID_ARG=1,ESP_ERR_NO_MEM=2,ESP_ERR_TIMEOUT=3,ESP_ERR_INVALID_STATE=4;
 ''',
- 'esp_log.h':'#pragma once\n#define ESP_LOGI(...) ((void)0)\n#define ESP_LOGE(...) ((void)0)\n',
+ 'esp_log.h':'#pragma once\nvoid testLog(const char*,const char*,...);\n#define ESP_LOGI(...) testLog(__VA_ARGS__)\n#define ESP_LOGW(...) testLog(__VA_ARGS__)\n#define ESP_LOGE(...) testLog(__VA_ARGS__)\n',
  'freertos/FreeRTOS.h':'''#pragma once
 #include <cstdint>
 using TickType_t=uint32_t;
@@ -30,7 +31,7 @@ inline void vSemaphoreDelete(Mutex* m){delete m;}
 inline int xSemaphoreTake(Mutex* m,TickType_t){if(m->held)return 0;m->held=true;return 1;}
 inline void xSemaphoreGive(Mutex* m){m->held=false;}
 ''',
- 'driver/gpio.h':'#pragma once\nusing gpio_num_t=int;\n',
+ 'driver/gpio.h':'#pragma once\nusing gpio_num_t=int;\nint gpio_get_level(gpio_num_t);\n',
  'driver/i2c_master.h':'''#pragma once
 #include <cstddef>
 #include <cstdint>
@@ -55,6 +56,10 @@ HARNESS=r'''
 #include "BoardConfig.h"
 #include <cassert>
 #include <cstdio>
+#include <cstring>
+static int warnings=0,recoveries=0,pinReads=0;
+void testLog(const char*,const char* fmt,...){if(strstr(fmt,"ERROR addr"))++warnings;if(strstr(fmt,"transfer OK"))++recoveries;}
+int gpio_get_level(gpio_num_t){++pinReads;return 1;}
 static uint32_t ticks=0;
 static int busCalls=0,addCalls=0,transfers=0,lastTimeout=0,result=0;
 static bool initFail=true;
@@ -84,12 +89,17 @@ int main(){
  assert(BoardI2c::writeRead(0,0x68,&byte,1,&byte,1,2)==0);assert(lastTimeout==20 && addCalls==1);
  assert(BoardI2c::read(0,0x68,&byte,1,2)==0);assert(addCalls==1);
  result=ESP_ERR_TIMEOUT;assert(BoardI2c::read(0,0x68,&byte,1,2)==ESP_ERR_TIMEOUT);
+ assert(warnings==1 && pinReads==2 && recoveries==0);
  int previous=transfers;result=0;
  assert(BoardI2c::read(0,0x68,&byte,1,2)==ESP_ERR_TIMEOUT);assert(transfers==previous);
  // The AUX bus is unaffected by a MPU timeout.
  assert(BoardI2c::write(1,0x23,&byte,1,3)==0);assert(lastTimeout==30);
  ticks=1;assert(BoardI2c::read(0,0x68,&byte,1,2)==ESP_ERR_TIMEOUT);
  ticks=2;assert(BoardI2c::read(0,0x68,&byte,1,2)==0);
+ assert(recoveries==1);
+ result=ESP_ERR_TIMEOUT;BoardI2c::read(0,0x68,&byte,1,2);
+ assert(warnings==1 && pinReads==2); // Rate limit; cooldown skips are not hardware errors.
+ ticks=4;result=0;assert(BoardI2c::read(0,0x68,&byte,1,2)==0);assert(recoveries==2);
  // Bad arguments never reach the driver; timeouts are finite, in milliseconds.
  previous=transfers;assert(BoardI2c::read(2,0x68,&byte,1,2)==ESP_ERR_INVALID_ARG);
  assert(BoardI2c::read(0,0xff,&byte,1,2)==ESP_ERR_INVALID_ARG);
@@ -99,6 +109,11 @@ int main(){
  ticks=UINT32_MAX;result=ESP_ERR_TIMEOUT;BoardI2c::read(0,0x68,&byte,1,2);
  result=0;ticks=0;assert(BoardI2c::read(0,0x68,&byte,1,2)==ESP_ERR_TIMEOUT);
  ticks=1;assert(BoardI2c::read(0,0x68,&byte,1,2)==0);
+ int beforeInvalid=warnings;
+ ticks=300;result=ESP_ERR_INVALID_STATE;
+ assert(BoardI2c::read(0,0x68,&byte,1,2)==ESP_ERR_INVALID_STATE);
+ assert(warnings==beforeInvalid+1);
+ result=0;int recovered=recoveries;assert(BoardI2c::read(0,0x68,&byte,1,2)==0);assert(recoveries==recovered+1);
  puts("PASS: new I2C handle lifecycle, bus isolation, bounded timeouts, cooldown and wrap");
 }
 '''

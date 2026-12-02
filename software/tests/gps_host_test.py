@@ -50,6 +50,7 @@ int uart_read_bytes(int,void*,size_t,int);
 }
 HARNESS = r'''
 #include "GpsTracker.h"
+#include "GpsUtc.h"
 #include "driver/uart.h"
 #include <algorithm>
 #include <cassert>
@@ -82,11 +83,16 @@ void feed(GpsTracker& g,GpsFix& f,const std::string& body) {
  rx+=sentence(body); g.readFix(&f);
 }
 int main() {
+ assert(parseGpsUtc("235959.00","290224")!=0);
+ assert(parseGpsUtc("235959","290225")==0);
+ assert(parseGpsUtc("120000x","051126")==0);
+ assert(parseGpsUtc("120000","051199")!=0);
  GpsTracker g; GpsFix f={};
  assert(g.diagnostics().status==GpsStatus::InitError);
  initError=true; assert(g.initialize()==ESP_FAIL); initError=false;
  assert(g.initialize()==ESP_OK);
  assert(g.readFix(&f)==ESP_ERR_NOT_FOUND && !f.valid);
+ assert(g.fixAgeMs()==UINT32_MAX);
  assert(g.diagnostics().status==GpsStatus::NoData && g.diagnostics().rxAgeMs==-1);
  rx="garbage"; g.readFix(&f);
  assert(g.diagnostics().status==GpsStatus::InvalidNmea && g.diagnostics().receivedBytes==7);
@@ -102,7 +108,12 @@ int main() {
  rx=wire.substr(17); g.readFix(&f);
  assert(f.valid && f.satellitesInView==7 && std::abs(f.latitudeDegrees-20.9782783)<0.000001);
  assert(g.diagnostics().status==GpsStatus::FixOk);
+ assert(g.fixAgeMs()==0);
+ ticks+=100;g.readFix(&f);assert(g.fixAgeMs()==100);
+ ticks-=100; // Restore original timeline for the existing expiry scenarios.
  feed(g,f,"GPRMC,120001,A,2058.6967,N,10547.4898,E,2.0,0,051126,,,A");
+ assert(g.utcSeconds()==1793880001U); // 2026-11-05 12:00:01 UTC
+ ticks+=2000;assert(g.utcSeconds()==1793880003U);ticks-=2000;
  assert(f.valid && f.speedMetersPerSecond>1.0F);
  // Explicit GGA no-fix must clear a previous fix immediately.
  feed(g,f,"GPGGA,120002,,,,,0,00,99.9,,,,,,");
@@ -121,6 +132,12 @@ int main() {
  readError=false; feed(g,f,valid); assert(f.valid);
  // Bad numbers must never enter JSON as NaN or infinity.
  assert(g.initialize()==ESP_OK);
+ assert(g.utcSeconds()==0);
+ feed(g,f,"GPRMC,120001,A,2058.6967,N,10547.4898,E,2.0,0,310226,,,A");
+ assert(g.utcSeconds()==0); // impossible date
+ feed(g,f,"GPRMC,250001,A,2058.6967,N,10547.4898,E,2.0,0,051126,,,A");
+ assert(g.utcSeconds()==0); // impossible hour
+ assert(g.initialize()==ESP_OK); // isolate coordinate rejection tests below
  feed(g,f,"GPGGA,120003,nan,N,10547.4898,E,1,07,1.2,10,M,0,M,,");
  assert(!f.valid);
  feed(g,f,"GPGGA,120003,1e100,N,10547.4898,E,1,07,1.2,10,M,0,M,,");
@@ -130,6 +147,7 @@ int main() {
  // Tick wrap-around and recovery from overlong lines.
  ticks=UINT32_MAX-1000; assert(g.initialize()==ESP_OK); feed(g,f,valid);
  ticks=1000; g.readFix(&f); assert(f.valid);
+ assert(g.fixAgeMs()==2001);
  ticks=5000; g.readFix(&f); assert(!f.valid);
  rx="$"+std::string(200,'X')+"\r\n"+sentence(valid); g.readFix(&f);
  assert(f.valid && g.diagnostics().rejectedSentences==1);

@@ -14,6 +14,10 @@ struct BusState {
     i2c_master_dev_handle_t devices[128] = {};
     bool coolingDown = false;
     TickType_t failedAt = 0;
+    uint32_t errorCount = 0;
+    uint32_t pendingErrors = 0;
+    bool reportedError = false;
+    TickType_t lastReportAt = 0;
 };
 
 BusState buses[2];
@@ -115,12 +119,36 @@ esp_err_t deviceFor(i2c_port_t port, uint8_t address, i2c_master_dev_handle_t *d
     return ESP_OK;
 }
 
-esp_err_t finish(i2c_port_t port, esp_err_t err)
+esp_err_t finish(i2c_port_t port, uint8_t address, const char *operation,
+                 TickType_t startedAt, esp_err_t err)
 {
-    if (err == ESP_ERR_TIMEOUT) {
-        auto &bus = buses[static_cast<unsigned>(port)];
-        bus.coolingDown = true;
-        bus.failedAt = xTaskGetTickCount();
+    auto &bus = buses[static_cast<unsigned>(port)];
+    const TickType_t now = xTaskGetTickCount();
+    if (err != ESP_OK) {
+        if (err == ESP_ERR_TIMEOUT) {
+            bus.coolingDown = true;
+            bus.failedAt = now;
+        }
+        ++bus.errorCount;
+        ++bus.pendingErrors;
+        if (!bus.reportedError || static_cast<TickType_t>(now-bus.lastReportAt) >= pdMS_TO_TICKS(2000)) {
+            const bool mpu = port == DEMO_MPU_I2C_PORT;
+            const gpio_num_t sda = mpu ? DEMO_MPU_I2C_SDA_GPIO : DEMO_AUX_I2C_SDA_GPIO;
+            const gpio_num_t scl = mpu ? DEMO_MPU_I2C_SCL_GPIO : DEMO_AUX_I2C_SCL_GPIO;
+            // Levels are sampled AFTER the driver returns/recovery, not at the fault edge.
+            ESP_LOGW("BoardI2c", "I2C%d ERROR addr=0x%02X op=%s err=%s elapsed=%lu ms | SDA%d=%d SCL%d=%d (after driver) | total=%lu",
+                     static_cast<int>(port), address, operation, esp_err_to_name(err),
+                     static_cast<unsigned long>((now-startedAt)*portTICK_PERIOD_MS),
+                     static_cast<int>(sda), gpio_get_level(sda), static_cast<int>(scl), gpio_get_level(scl),
+                     static_cast<unsigned long>(bus.errorCount));
+            bus.reportedError = true;
+            bus.lastReportAt = now;
+        }
+    } else if (err == ESP_OK && bus.pendingErrors) {
+        ESP_LOGI("BoardI2c", "I2C%d transfer OK addr=0x%02X after %lu error(s); total=%lu",
+                 static_cast<int>(port), address, static_cast<unsigned long>(bus.pendingErrors),
+                 static_cast<unsigned long>(bus.errorCount));
+        bus.pendingErrors = 0;
     }
     // No retry loops or driver delete/reset while tasks are using device handles.
     return err;
@@ -139,7 +167,8 @@ esp_err_t write(i2c_port_t port, uint8_t address, const uint8_t *data, size_t si
     if (!data || !size) return ESP_ERR_INVALID_ARG;
     i2c_master_dev_handle_t device = nullptr;
     const esp_err_t err = deviceFor(port, address, &device);
-    return err == ESP_OK ? finish(port, i2c_master_transmit(device, data, size, timeoutMs(timeout))) : err;
+    const TickType_t startedAt = xTaskGetTickCount();
+    return err == ESP_OK ? finish(port, address, "WRITE", startedAt, i2c_master_transmit(device, data, size, timeoutMs(timeout))) : err;
 }
 
 esp_err_t read(i2c_port_t port, uint8_t address, uint8_t *data, size_t size, TickType_t timeout)
@@ -147,7 +176,8 @@ esp_err_t read(i2c_port_t port, uint8_t address, uint8_t *data, size_t size, Tic
     if (!data || !size) return ESP_ERR_INVALID_ARG;
     i2c_master_dev_handle_t device = nullptr;
     const esp_err_t err = deviceFor(port, address, &device);
-    return err == ESP_OK ? finish(port, i2c_master_receive(device, data, size, timeoutMs(timeout))) : err;
+    const TickType_t startedAt = xTaskGetTickCount();
+    return err == ESP_OK ? finish(port, address, "READ", startedAt, i2c_master_receive(device, data, size, timeoutMs(timeout))) : err;
 }
 
 esp_err_t writeRead(i2c_port_t port, uint8_t address, const uint8_t *tx, size_t txSize,
@@ -156,7 +186,8 @@ esp_err_t writeRead(i2c_port_t port, uint8_t address, const uint8_t *tx, size_t 
     if (!tx || !txSize || !rx || !rxSize) return ESP_ERR_INVALID_ARG;
     i2c_master_dev_handle_t device = nullptr;
     const esp_err_t err = deviceFor(port, address, &device);
-    return err == ESP_OK ? finish(port, i2c_master_transmit_receive(device, tx, txSize, rx, rxSize, timeoutMs(timeout))) : err;
+    const TickType_t startedAt = xTaskGetTickCount();
+    return err == ESP_OK ? finish(port, address, "WRITE_READ", startedAt, i2c_master_transmit_receive(device, tx, txSize, rx, rxSize, timeoutMs(timeout))) : err;
 }
 
 } // namespace BoardI2c

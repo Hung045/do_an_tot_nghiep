@@ -97,7 +97,7 @@ Starting also requires filtered throttle >=5%. Stop and fault paths bypass
 the ramp. A valid unfiltered throttle sample <=2% stops immediately and clears
 the filter and PWM, including brief low-input dips. Logs show throttle and PWM.
 The 50-kohm potentiometer still uses the configured ADC endpoints; resistance
-is not a multiplier for duty. Wire its ends to 3V3/GND and wiper to GPIO34.
+is not a multiplier for duty. Wire its ends to 3V3/GND and wiper to GPIO33.
 This is open-loop duty control, not proportional measured motor speed.
 The startup lock, 5% start threshold and relay settling delay still apply.
 Returning to 0-2% sets PWM zero before opening the relay and returns directly
@@ -112,7 +112,7 @@ LOCKED/READY/RELAY_WAIT/RUNNING/FAULT_LOCKED state.
 Command values are not physical feedback from the relay contacts or PWM pin.
 Live motor, MPU and lighting snapshots are queued every 200 ms (5 Hz), plus
 control-state changes. A separate low-priority storage task reads INA219 and
-writes EEPROM at most once per second; its I2C waits do not block live telemetry.
+writes periodic EEPROM records about once per second, plus queued events; its I2C waits do not block live telemetry.
 Power readings older than 2.5 seconds are invalidated. EEPROM write status is
 the latest completed write result, not an acknowledgement of each live frame.
 Storage and network queues each retain only the newest pending sample.
@@ -127,8 +127,8 @@ fuse before powered testing; this firmware does not provide overcurrent
 protection or detect a disconnected/floating throttle input reliably.
 Identify the module terminals by their printed labels, not physical position.
 Supply the relay module at its rated 5 V, connect control GND to ESP32 GND,
-and connect IN to GPIO27 only after verifying 3.3 V input compatibility and
-that IN does not expose ESP32 to 5 V. Use a separate regulated relay supply
+and drive relay IN through the C1815 stage controlled by GPIO26, with its base
+resistor and pull-down. GPIO high commands relay ON with this stage. Use a separate regulated relay supply
 if needed; do not connect its positive output to ESP32 3V3.
 Use a continuity meter on isolated COM-NO contacts: open when off, closed
 when on. Serial logs and a clicking sound alone do not verify the contacts.
@@ -231,12 +231,12 @@ Do not publish sdkconfig or passwords.
 | `headlight_controller` | `HeadlightController.cpp` | Tune soft-start and adaptive brightness curve |
 | `power_monitor` | `PowerMonitor.cpp` | Confirm module address/shunt calibration; calibrate battery state-of-charge model |
 | `gps_tracker` | `GpsTracker.cpp` | Test UART2 wiring and NMEA fixes outdoors; validate stale-fix handling |
-| `data_logger` | `DataLogger.cpp` | Test page writes, power-loss recovery, and circular-log reads on the actual EEPROM |
+| `data_logger` | `FlightRecorder.cpp`, `DataLogger.cpp` | JNL3 history/events/PRE, CSV export, verified page writes and legacy reads |
 | `telemetry_link` | `TelemetryLink.cpp` | Configure a private broker if needed; verify topic/payload and reconnect behavior |
 
 Keep motor cut-off local and independent of Wi-Fi. Initialize buses through
 `BoardI2c::initialize(port)` and protect each transaction with that port's
-`BoardI2c::LockGuard`. Keep EEPROM access in the telemetry task; the bus mutex
+`BoardI2c::LockGuard`. Keep EEPROM access in the storage task; the bus mutex
 does not serialize whole multi-page EEPROM operations across multiple callers.
 
 ## Default pin map
@@ -246,11 +246,11 @@ actual board and modules before wiring.
 
 | Function | ESP32 pin |
 | --- | --- |
-| Throttle potentiometer wiper | GPIO34 / ADC1_CHANNEL_6 (oneshot `ADC_CHANNEL_6`) |
-| Motor driver PWM input | GPIO25 |
-| Headlight MOSFET PWM input | GPIO26 |
-| Relay control input | GPIO27 |
-| MG90S positional servo signal | GPIO14 (LEDC timer 2/channel 2, 50 Hz) |
+| Throttle potentiometer wiper | GPIO33 / ADC1_CHANNEL_5 (oneshot `ADC_CHANNEL_5`) |
+| LR7843 motor driver PWM input | GPIO32 |
+| Headlight driver PWM input | GPIO25 |
+| C1815 relay control stage | GPIO26 (high commands relay ON) |
+| MG90S positional servo signal | GPIO27 (LEDC timer 2/channel 2, 50 Hz) |
 | MPU6050 SDA | GPIO21 |
 | MPU6050 SCL | GPIO22 |
 | BH1750 + AT24C256 + INA219 SDA (I2C1) | GPIO18 |
@@ -307,26 +307,103 @@ See the [TI INA219 datasheet](https://www.ti.com/lit/ds/symlink/ina219.pdf).
 Update `DEMO_INA219_SHUNT_MICRO_OHMS` and
 `DEMO_INA219_MAX_CURRENT_MILLIAMPS` in `BoardConfig.h` to match the exact module
 before connecting the load. The driver rejects configurations whose maximum
-current would exceed the INA219 shunt-voltage range. State of charge currently
-reports unknown (`-1`); it needs a calibrated 3S battery model and is not
-inferred by linear voltage scaling.
+current would exceed the INA219 shunt-voltage range. Battery estimation is
+separate from the sensor driver, as described below.
 
 INA219 initialization and each sample's validity are separate. Monitor prints
 `INA219=READ_ERROR` with the driver error on a failed read instead of zero volts.
 MQTT keeps `power_available` for initialization and adds `power_valid` for the
-current sample; invalid voltage/current are JSON `null`. The existing EEPROM
-float fields store NaN for unavailable power readings, preserving the 64-byte
-layout and CRC. Historical zero records cannot retrospectively be classified.
+current sample; invalid voltage/current are JSON `null`. The JNL3 journal stores explicit unknown sentinels and validity flags. Legacy
+records remain readable but historical zero records cannot retrospectively be classified.
 The native test `python tests/power_host_test.py [path-to-g++]` checks init/read
 failures, valid zero readings, signed current and recovery with fake I2C.
 
-The logger stores 64-byte CRC-protected records in a circular region and scans
-the EEPROM at startup to recover the newest complete record after power loss.
-At a 1 Hz sampling rate, 32 KiB stores about 8.5 minutes of history. Verify the
-EEPROM address pins, page size, and I2C voltage before first use.
+### Battery SOC / SOH
+
+The installed battery is an 18650 3S pack labelled **10000 mAh**. INA219 measures
+**only the motor branch**, so its current cannot represent total battery use.
+Current defaults in `components/board_config/include/BoardConfig.h` are:
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `DEMO_BATTERY_DESIGN_CAPACITY_MAH` | `10000.0F` | Pack label, not a measured capacity |
+| `DEMO_BATTERY_MEASURED_CAPACITY_MAH` | `0.0F` | Unknown; enter a measured usable capacity to calculate SOH |
+| `DEMO_BATTERY_CURRENT_MEASURES_WHOLE_PACK` | `0` | Motor branch only; do not enable whole-pack counting with this wiring |
+| `DEMO_BATTERY_INITIAL_SOC_PERCENT` | `-1.0F` | No known initial SOC; coulomb-based SOC disabled |
+
+`BatteryEstimator` currently displays a **rough voltage estimate**:
+`SOC = clamp(100 * (voltage - 9.6) / (12.6 - 9.6), 0, 100)`.
+This linear display scale is not a calibrated Li-ion discharge curve. Load,
+temperature, wiring losses and voltage recovery can change the indicated SOC
+without a matching change in stored charge. These endpoints are not protection
+or discharge-test limits. Verify INA219 IN- is sensing battery-branch voltage,
+not a regulated 5 V rail; if an open relay disconnects this sensing point, there
+is no usable battery measurement. Zero voltage and failed reads produce unknown
+SOC, and samples older than 2.5 seconds are not published as current SOC.
+
+`SOH = clamp(100 * measured capacity / design capacity, 0, 100)` reports only
+capacity-based health, not internal resistance or a full battery diagnosis.
+Until measured capacity is supplied, Monitor prints `SOH=--` and web shows
+unknown. It is never assumed to be 100%. No capacity is learned automatically.
+For example, an **externally measured** 8000 mAh against the 10000 mAh label
+would give 80%; this is an example, not a measurement of this pack.
+
+To obtain capacity, use a battery analyzer or electronic load suitable for a
+3S pack with its proper charger and intact BMS. Measure discharged mAh from a
+fully charged pack under the cell/pack manufacturer's specified current and
+termination conditions. The generic name "18650" is not enough to select those
+conditions. Do not use motor runtime until stall or intentionally trip the BMS
+as a capacity test. If you do not have this equipment/specification, leave
+measured capacity at zero. Matching test conditions matter when comparing SOH.
+
+Optional future whole-pack counting requires moving/calibrating the sensor so
+all charge/discharge current is measured within its rated range, setting the
+scope to whole pack, and supplying an independently known initial SOC. Signed
+sensor current **before the display EMA** is integrated once per observation;
+positive corrected current means discharge. A failed read or gap over 2500 ms
+permanently ends counting for that boot; recovered readings fall back to voltage
+estimation. `discharged_mah` is gross discharge observed since startup, not the
+remaining capacity. It is unavailable with the current motor-only installation.
+SOC is not restored from EEPROM: a configured initial SOC is reapplied on
+**every reset**, so it must be revalidated before enabling that mode.
+
+Monitor adds one `BATTERY` line; MQTT/web include method and validity. Existing
+Battery estimates are not stored in the journal and do not control the motor or
+replace the BMS. See [TI's battery gauging comparison](https://www.ti.com/lit/an/sluaar3/sluaar3.pdf)
+for the limits of voltage estimation and charge integration.
+
+Host checks: `python tests/battery_host_test.py [path-to-g++]`,
+`python tests/battery_telemetry_host_test.py [path-to-g++]`, and
+`node tests/battery_web_test.js` (no npm dependencies).
+
+JNL3 adds UTC seconds from NTP/GPS in reserved bytes 56-59 without increasing record size. Older JNL2/TLM1 records remain readable with unknown UTC. Excel/CSV exports show only time (Vietnam UTC+7); raw UTC is kept internally in EEPROM. Unsynchronized timestamps are blank.
+
+The JNL3 flight recorder stores 64-byte CRC-protected records with read-back
+verification: 315 periodic history slots (~5 min 15 s), 5 dedicated startup slots, 128 event slots, 63
+pre-incident slots (~63 s) and one persistent protection marker. The first MPU
+loss, crash or latched fault freezes PRE across resets until explicitly re-armed.
+BOOT records identify sessions/reset causes; FIRST_FIX records the first valid GPS
+position. Control transitions use a separate event queue. GPS retains last known
+position with age and validity; it never substitutes 0,0 for a missing fix.
+
+The first five Excel rows use dedicated STARTUP snapshots (JST1): newest session
+first, initially blank position/time, filled once by that session's first valid
+GPS position and the time it was observed. No boot-time estimation is used.
+If the clock is still unsynchronized, the position is kept with a blank time.
+Flash the updated firmware to start collecting these snapshots; older dumps
+without STARTUP entries show placeholders. Periodic/event ring wrap cannot erase
+them; the sixth session replaces the oldest snapshot.
+
+Type `eeprom dump` then Enter in Monitor to read CSV; type `eeprom arm` only
+after exporting the protected incident to allow PRE to be overwritten again.
+See [the field list, memory map and export guide](docs/eeprom_journal.md).
+`python tools/export_eeprom.py monitor.txt -o eeprom.csv` extracts saved Monitor
+output into a CSV with decoded states/flags. Existing TLM1 records can be dumped
+as LEGACY until overwritten by new logging; initialization does not erase them.
+Verify EEPROM address pins, page size and I2C voltage before first use.
 
 Power the potentiometer from 3.3 V and GND; never connect its wiper to 5 V.
-The throttle is on GPIO34 / ADC1_CH6. Drive the JGA45-370 motor (12 V, marked 1364 rpm) through the
+The throttle is on GPIO33 / ADC1_CH5. Drive the JGA45-370 motor (12 V, marked 1364 rpm) through the
 LR7843 MOSFET module and the relay's appropriately rated contacts; drive the
 12 V headlight LED through a suitable current-limited driver and MOSFET module.
 Never connect motor or lamp current directly to ESP32 pins. Check relay active
@@ -338,6 +415,10 @@ low-voltage electronics supply, not for powering the motor or headlight.
 
 ## Adaptive headlight with MG90S
 
+For an ESP32 + MG90S-only test on GPIO27, open the independent
+[`mg90s_test`](mg90s_test/README.md) project. It repeats 90/60/90/120/90-degree
+commands, holding each for 4 seconds and logging pulse widths.
+
 Use a positional MG90S, not a continuous-rotation servo. The implementation lives
 in `components/headlight_controller/AdaptiveServo.cpp`; the control task updates
 it from the same MPU6050 sample used for crash detection. It uses independent
@@ -346,7 +427,7 @@ PWM timers unchanged. The pulse mapping matches the successful `mg90s_bench` tes
 
 | MG90S lead (verify markings on your servo) | Connection |
 | --- | --- |
-| Orange/yellow, signal | ESP32 GPIO14 |
+| Orange/yellow, signal | ESP32 GPIO27 |
 | Red, supply | Separate regulated servo supply around 5 V, suitable for its starting/stall current |
 | Brown/black, ground | Servo supply ground and ESP32 GND |
 
@@ -386,7 +467,7 @@ being generated, not that the servo is physically connected. On startup the
 center pulse can move an off-center servo immediately; do the first test with
 the horn detached. Lamp and servo commands are published in the `lighting`
 object on `vehicle/telemetry` and shown on the dashboard, as well as Monitor.
-They are not stored in EEPROM. The headlight follows BH1750 and blinks on a safety fault.
+Selected lamp/servo command fields are also stored in the JNL3 journal. The headlight follows BH1750 and blinks on a safety fault.
 Servo movement is independent of ambient light, so it can be tested in daylight.
 
 This is a bench prototype based on accelerometer roll. Vehicle acceleration
@@ -405,8 +486,8 @@ prints `GPS UART status=...` once per telemetry snapshot, with cumulative byte,
 checksum-valid sentence and rejected-line counts. `rx_age`/`nmea_age` are ages
 in milliseconds; -1 means never received. UART initialization alone does not
 prove a module is connected. See `web/README.md` for each diagnostic state.
-These fields travel in copied network snapshots; the EEPROM record format is
-unchanged. A GGA quality of zero or an RMC void status invalidates the current
+These fields travel in copied network snapshots; JNL3 stores position validity
+and age rather than all UART diagnostics. A GGA quality of zero or an RMC void status invalidates the current
 fix, and fixes expire after 5 seconds without a valid position update. GGA's
 satellite count reports satellites used in the fix, not all satellites visible.
 
@@ -436,7 +517,7 @@ intentionally not shared. Each collaborator generates their own build and
 - All four I2C modules use the new ESP-IDF master driver through BoardI2c.
   Device handles are cached per bus/address under the existing bus mutex.
   No legacy I2C driver is installed. See the [ESP-IDF I2C guide](https://docs.espressif.com/projects/esp-idf/en/release-v5.5/esp32/api-reference/peripherals/i2c.html).
-- Runtime MPU reads use a 20 ms transaction timeout and do not wait for the
+- Runtime MPU reads use a 30 ms transaction timeout and do not wait for the
   dedicated bus mutex. The first failure stops PWM/relay and enters `SENSOR_WAIT`.
   Three good readings spanning at least 40 ms are required to recover, within
   200 ms of the first failure. Recovery returns to `LOCKED`, requiring throttle
@@ -454,12 +535,13 @@ intentionally not shared. Each collaborator generates their own build and
   Safety-fault blinking still takes priority.
 - MQTT adds `mpu_valid`, `eeprom_write_ok` and `crash_latched`. Initialization
   flags retain their old meaning; invalid MPU tilt is JSON `null`. EEPROM write
-  status describes the current record's write result, not a read-back verification.
-- EEPROM byte 29 now stores the latched crash event rather than the instantaneous
-  tilt threshold. The 64-byte format and CRC remain compatible with old records.
-  `readLatest` returns the flag and startup logs it. Old records cannot recover
-  events that the previous firmware never wrote. Logging remains periodic (1 Hz),
-  so power loss before a successful write can still lose the latest event.
+  status describes the storage task's latest result; JNL3 writes include read-back verification.
+- The JNL3 journal stores the latched crash flag, fault/state and event kind.
+  Legacy TLM1 byte 29 is still decoded for old records. The new writer uses a
+  distinct magic and layout; old firmware cannot decode JNL3. Power loss before
+  a queued event is committed can still lose that event.
+- `tests/flight_recorder_host_test.py` checks JNL3 packing, ring wrap, protected
+  history, sessions, interrupted marker recovery, CRC and legacy decoding.
 
 Run `python tests/sensor_recovery_host_test.py path-to-native-g++` for BH1750
 failure/recovery and EEPROM crash persistence through restart/write failure.
