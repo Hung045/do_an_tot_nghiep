@@ -378,6 +378,14 @@ Host checks: `python tests/battery_host_test.py [path-to-g++]`,
 
 JNL3 adds UTC seconds from NTP/GPS in reserved bytes 56-59 without increasing record size. Older JNL2/TLM1 records remain readable with unknown UTC. Excel/CSV exports show only time (Vietnam UTC+7); raw UTC is kept internally in EEPROM. Unsynchronized timestamps are blank.
 
+After Wi-Fi obtains an IP, SNTP uses `pool.ntp.org` with `time.cloudflare.com`
+and `time.google.com` as backups (`CONFIG_LWIP_SNTP_MAX_SERVERS=3`). Monitor logs
+`NTP started`, then `NTP waiting ...` every 30 seconds until a valid NTP reply,
+or `UTC synchronized via NTP` with the Vietnam time on success. Waiting is not
+proof of DNS failure: Internet access, DNS, and UDP port 123 are troubleshooting
+checks. SNTP retries automatically and restarts after a new Wi-Fi IP event.
+This logging does not block vehicle control or invent missing timestamps.
+
 The JNL3 flight recorder stores 64-byte CRC-protected records with read-back
 verification: 315 periodic history slots (~5 min 15 s), 5 dedicated startup slots, 128 event slots, 63
 pre-incident slots (~63 s) and one persistent protection marker. The first MPU
@@ -387,9 +395,10 @@ position. Control transitions use a separate event queue. GPS retains last known
 position with age and validity; it never substitutes 0,0 for a missing fix.
 
 The first five Excel rows use dedicated STARTUP snapshots (JST1): newest session
-first, initially blank position/time, filled once by that session's first valid
-GPS position and the time it was observed. No boot-time estimation is used.
-If the clock is still unsynchronized, the position is kept with a blank time.
+first. Time and position fill independently: the first synchronized clock value
+is saved even without GPS, and the first valid GPS position is saved when available.
+No boot-time estimation is used. Time may differ from the position acquisition time.
+If GPS arrives before clock synchronization, time is filled later without changing position.
 Flash the updated firmware to start collecting these snapshots; older dumps
 without STARTUP entries show placeholders. Periodic/event ring wrap cannot erase
 them; the sixth session replaces the oldest snapshot.

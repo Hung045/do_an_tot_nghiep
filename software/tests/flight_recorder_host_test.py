@@ -150,7 +150,25 @@ int main(){
    assert(check.readSlot(315+(session-1)%5,&got)==ESP_OK && got.session==session);
    assert(got.utcSeconds==(session==6?0:1793880000+session));
  }
- puts("PASS: journal codec, rings, startup persistence, first fix, recovery and legacy decoding");
+ // Clock arrives before GPS: persist once and keep it when position arrives.
+ FlightRecorder clockFirst;assert(clockFirst.initialize()==ESP_OK);
+ JournalRecord boot;boot.kind=JournalKind::Boot;assert(clockFirst.appendEvent(boot)==ESP_OK);
+ JournalRecord timed;timed.utcSeconds=1793881000;timed.uptimeMs=30000;
+ assert(clockFirst.appendSample(timed)==ESP_OK);
+ const auto clockSlot=315+(clockFirst.session()-1)%5;
+ assert(clockFirst.readSlot(clockSlot,&got)==ESP_OK && got.utcSeconds==1793881000 && !(got.flags&J_POSITION));
+ timed.kind=JournalKind::FirstFix;timed.flags=J_POSITION|J_GPS;timed.gpsAgeMs=0;
+ timed.latitude=21;timed.longitude=105;timed.utcSeconds+=60;
+ assert(clockFirst.appendEvent(timed)==ESP_OK);
+ assert(clockFirst.readSlot(clockSlot,&got)==ESP_OK && got.utcSeconds==1793881000 && got.latitude==21);
+ // GPS arrives before clock: retain position while filling missing time later.
+ FlightRecorder gpsFirst;assert(gpsFirst.initialize()==ESP_OK);
+ assert(gpsFirst.appendEvent(boot)==ESP_OK);timed.utcSeconds=0;
+ assert(gpsFirst.appendEvent(timed)==ESP_OK);
+ timed.utcSeconds=1793882000;timed.latitude=30;
+ assert(gpsFirst.appendSample(timed)==ESP_OK);
+ assert(gpsFirst.readSlot(315+(gpsFirst.session()-1)%5,&got)==ESP_OK && got.utcSeconds==1793882000 && got.latitude==21);
+ puts("PASS: journal codec, rings, startup persistence, independent clock/GPS, recovery and legacy decoding");
 }
 '''
 compiler = sys.argv[1] if len(sys.argv) > 1 else shutil.which("g++")

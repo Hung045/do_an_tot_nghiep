@@ -134,12 +134,13 @@ không cần flash; riêng vùng STARTUP mới cần firmware mới. Không gộ
 thuộc vùng lưu khác nhau. Công cụ không có tùy chọn xuất bảng đầy đủ.
 
 Năm dòng dữ liệu đầu tiên (dưới tiêu đề) là `Khởi động`, lấy từ vùng STARTUP
-riêng, phiên mới nhất trước. Khi khởi động, vị trí và giờ để trống. Khi có GPS
-hợp lệ đầu tiên, lưu tọa độ và giờ Việt Nam lúc nhận vị trí đó, không tính ngược
-giờ bật nguồn từ uptime. Vị trí này giữ nguyên đến hết phiên, không bị HISTORY
+riêng, phiên mới nhất trước. Giờ và vị trí được bổ sung độc lập: khi có giờ thực
+từ NTP/GPS, lưu giờ Việt Nam đầu tiên biết được trong phiên, kể cả chưa có vị trí.
+Không tính ngược giờ bật nguồn từ uptime; giờ này không nhất thiết trùng lúc nhận
+vị trí. Khi có GPS hợp lệ đầu tiên, lưu tọa độ. Vị trí giữ nguyên đến hết phiên, không bị HISTORY
 hay EVENT ghi đè. Phiên thứ sáu thay phiên cũ nhất. Xe có thể đã di chuyển trước
 khi bắt được GPS; đây không phải bằng chứng vị trí chính xác lúc bật nguồn.
-Nếu lúc có vị trí chưa đồng bộ giờ, vẫn giữ vị trí và để trống giờ.
+Nếu lúc có vị trí chưa đồng bộ giờ, vẫn giữ vị trí và bổ sung giờ khi đồng bộ được.
 BOOT/FIRST_FIX không lặp lại ở phần nhật ký bên dưới. Chưa đủ 5 phiên thì chừa
 dòng ghi chưa có dữ liệu, không suy đoán từ các mẫu định kỳ.
 

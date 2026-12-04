@@ -13,7 +13,7 @@
 | GPS | Đọc vị trí, hiển thị bản đồ; phân biệt không có UART, chưa có fix và dữ liệu cũ |
 | INA219 | Đo điện áp/dòng với shunt R100; hiện chỉ đo nhánh motor, chưa ngắt quá dòng |
 | SOC/SOH | Pin 18650 3S, nhãn 10000 mAh: SOC ước lượng thô theo điện áp 9,6–12,6 V; SOH chỉ tính khi nhập dung lượng thực đo, hiện chưa xác định; không đếm dòng nhánh motor thành dung lượng toàn pin |
-| EEPROM | 64 byte/bản, UTC từ NTP/GPS: 315 mẫu định kỳ, 5 phiên khởi động riêng (vị trí và giờ GPS hợp lệ đầu tiên), 128 sự kiện, 63 mẫu trước sự cố và 1 marker; đọc được JNL2 cũ; CRC + đọc lại sau ghi; PRE đóng băng qua reset đến khi gõ `eeprom arm` |
+| EEPROM | 64 byte/bản, UTC từ NTP/GPS: 315 mẫu định kỳ, 5 phiên khởi động riêng (giờ đồng bộ đầu tiên và vị trí GPS đầu tiên, bổ sung độc lập), 128 sự kiện, 63 mẫu trước sự cố và 1 marker; đọc được JNL2 cũ; CRC + đọc lại sau ghi; PRE đóng băng qua reset đến khi gõ `eeprom arm` |
 | MQTT/web | Theo dõi trạng thái và cảnh báo; web không điều khiển xe; mất mạng không chặn task điều khiển |
 
 Trạng thái xe: `LOCKED → READY → RELAY_WAIT → RUNNING`.

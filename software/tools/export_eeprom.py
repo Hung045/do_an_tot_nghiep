@@ -189,7 +189,7 @@ def compact_rows(rows):
 
 
 def startup_rows(raw_rows, display_rows):
-    """Show durable startup snapshots, with time paired to the first GPS fix."""
+    """Show the first known session time independently of GPS availability."""
     if not display_rows:
         return []
     starts = {}
@@ -204,6 +204,8 @@ def startup_rows(raw_rows, display_rows):
         row = starts[session]
         summary = dict.fromkeys(display_rows[0], "")
         summary.update(session=session, record="Khởi động")
+        summary["time"] = row.get("time", "")
+        summary["diagnostics"] = "" if summary["time"] else "Chưa đồng bộ giờ"
         if row.get("kind") == "FIRST_FIX" and row.get("gps_map_url"):
             summary["gps_map_url"] = row["gps_map_url"]
             summary["gps"] = "Vị trí GPS đầu tiên của phiên"

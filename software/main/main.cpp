@@ -1,5 +1,6 @@
-#include <cmath>
+﻿#include <cmath>
 #include <cstdio>
+#include <ctime>
 #include <cstdint>
 #include <atomic>
 #include <limits>
@@ -26,6 +27,14 @@
 #include "freertos/queue.h"
 #include "freertos/task.h"
 #include "sdkconfig.h"
+
+// Compact periodic Monitor output; retain severity and monotonic timestamp.
+#define MONITOR_LOGI(format, ...) \
+    esp_log_write(ESP_LOG_INFO, TAG, "I (%lu) " format "\n", \
+                  static_cast<unsigned long>(esp_log_timestamp()), ##__VA_ARGS__)
+#define MONITOR_LOGW(format, ...) \
+    esp_log_write(ESP_LOG_WARN, TAG, "W (%lu) " format "\n", \
+                  static_cast<unsigned long>(esp_log_timestamp()), ##__VA_ARGS__)
 
 #ifndef DEMO_THROTTLE_ADC_MIN
 #define DEMO_THROTTLE_ADC_MIN 0
@@ -396,6 +405,7 @@ void telemetryTask(void *)
             ambientLux = light.ambientLux;
             lightDuty = light.duty;
         }
+        VehicleClock::poll();
         // Drain UART between snapshots (normally every 100 ms).
         if (gpsTrackerReadyForTelemetry) {
             const esp_err_t gpsErr = gpsTracker.readFix(&gpsFix);
@@ -496,38 +506,46 @@ void telemetryTask(void *)
         const char *eepromStatus = !dataLoggerReadyForTelemetry ? "MISSING"
                                                                 : (eepromWriteOk ? "OK" : "WRITE_ERROR");
 
-        ESP_LOGI(TAG, "========== VEHICLE | %.1f s | %s ==========",
-                 static_cast<double>(record.uptimeMilliseconds / 1000.0F), phase);
+        char realtime[32] = "CHUA DONG BO";
+        const uint32_t utcNow = VehicleClock::now();
+        if (utcNow != 0) {
+            const time_t vietnamTime = static_cast<time_t>(utcNow) + 7 * 3600;
+            tm calendar{};
+            if (gmtime_r(&vietnamTime, &calendar) != nullptr)
+                strftime(realtime, sizeof(realtime), "%Y-%m-%d %H:%M:%S", &calendar);
+        }
+        MONITOR_LOGI("====== VEHICLE | %s (VN) | %.1f s | %s ======",
+                 realtime, static_cast<double>(record.uptimeMilliseconds / 1000.0F), phase);
         if (snapshot.state == ControlState::Fault)
-            ESP_LOGW(TAG, "LOCK REASON: %s | MPU reads paused; fix cause and RESET", snapshot.faultReason);
-        ESP_LOGI(TAG, "MOTOR   throttle=%lu%% | PWM=%.1f%% | relay=%s",
+            MONITOR_LOGW("LOCK REASON: %s | MPU reads paused; fix cause and RESET", snapshot.faultReason);
+        MONITOR_LOGI("MOTOR   throttle=%lu%% | PWM=%.1f%% | relay=%s",
                  static_cast<unsigned long>(snapshot.throttlePercent),
                  static_cast<double>(snapshot.dutyPermille / 10.0F),
                  snapshot.relayOn ? "ON" : "OFF");
         if (crashDetectorReadyForTelemetry && snapshot.rollValid && snapshot.state != ControlState::Fault) {
-            ESP_LOGI(TAG, "MPU6050 OK | tilt=%.0f deg", static_cast<double>(record.tiltDegrees));
+            MONITOR_LOGI("MPU6050 OK | tilt=%.0f deg", static_cast<double>(record.tiltDegrees));
         } else {
-            ESP_LOGI(TAG, "MPU6050 %s", !crashDetectorReadyForTelemetry ? "MISSING" :
+            MONITOR_LOGI("MPU6050 %s", !crashDetectorReadyForTelemetry ? "MISSING" :
                      snapshot.state == ControlState::Fault ? "PAUSED_FAULT" : "RECOVERING");
         }
         if (std::isfinite(ambientLux) && ambientLux >= 0.0F) {
-            ESP_LOGI(TAG, "BH1750  OK | lux=%.0f", static_cast<double>(ambientLux));
+            MONITOR_LOGI("BH1750  OK | lux=%.0f", static_cast<double>(ambientLux));
         } else {
-            ESP_LOGI(TAG, "BH1750  UNAVAILABLE");
+            MONITOR_LOGI("BH1750  UNAVAILABLE");
         }
-        ESP_LOGI(TAG, "LIGHT   %s | duty=%lu%%",
+        MONITOR_LOGI("LIGHT   %s | duty=%lu%%",
                  snapshot.state == ControlState::Fault ? "BLINK" :
                  (lightDuty > 0U ? "ON" : "OFF"),
                  static_cast<unsigned long>(lightDuty));
-        ESP_LOGI(TAG, "EEPROM  %s", eepromStatus);
+        MONITOR_LOGI("EEPROM  %s", eepromStatus);
         if (powerValid) {
-            ESP_LOGI(TAG, "INA219  OK | %.2f V | %.0f mA",
+            MONITOR_LOGI("INA219  OK | %.2f V | %.0f mA",
                      static_cast<double>(record.busVoltageVolts),
                      static_cast<double>(record.currentMilliamps));
         } else if (powerMonitorReadyForTelemetry) {
-            ESP_LOGW(TAG, "INA219  DATA_UNAVAILABLE | read failed, pending or stale");
+            MONITOR_LOGW("INA219  DATA_UNAVAILABLE | read failed, pending or stale");
         } else {
-            ESP_LOGI(TAG, "INA219  MISSING");
+            MONITOR_LOGI("INA219  MISSING");
         }
 
         char socText[16] = "--";
@@ -536,11 +554,11 @@ void telemetryTask(void *)
             std::snprintf(socText, sizeof(socText), "%.1f%%", static_cast<double>(battery.socPercent));
         if (battery.sohPercent >= 0.0F)
             std::snprintf(sohText, sizeof(sohText), "%.1f%%", static_cast<double>(battery.sohPercent));
-        ESP_LOGI(TAG, "BATTERY SOC=%s (%s) | SOH=%s", socText,
+        MONITOR_LOGI("BATTERY SOC=%s (%s) | SOH=%s", socText,
                  battery.socPercent < 0.0F ? "UNAVAILABLE" :
                  battery.coulombCounting ? "COULOMB_EST" : "VOLTAGE_EST", sohText);
 
-        ESP_LOGI(TAG, "SERVO %s | roll=%.0f | cmd=%.0f deg",
+        MONITOR_LOGI("SERVO %s | roll=%.0f | cmd=%.0f deg",
                  !snapshot.servoReady ? "UNAVAILABLE" : snapshot.servoTracking ? "TRACKING" : "CENTERING",
                  static_cast<double>(snapshot.rollValid ? snapshot.rollDegrees :
                      std::numeric_limits<float>::quiet_NaN()),
@@ -559,12 +577,12 @@ void telemetryTask(void *)
                  static_cast<long>(gpsDiagnostics.rxAgeMs),
                  static_cast<long>(gpsDiagnostics.nmeaAgeMs));
         if (record.gps.valid) {
-            ESP_LOGI(TAG, "GPS     FIX | sat=%lu | lat=%.6f | lon=%.6f",
+            MONITOR_LOGI("GPS     FIX | sat=%lu | lat=%.6f | lon=%.6f",
                      static_cast<unsigned long>(record.gps.satellitesInView),
                      record.gps.latitudeDegrees,
                      record.gps.longitudeDegrees);
         } else {
-            ESP_LOGI(TAG, "GPS     %s | sat=%lu", gpsStatusName(gpsDiagnostics.status),
+            MONITOR_LOGI("GPS     %s | sat=%lu", gpsStatusName(gpsDiagnostics.status),
                      static_cast<unsigned long>(record.gps.satellitesInView));
         }
 
