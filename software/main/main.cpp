@@ -27,6 +27,8 @@
 #include "freertos/queue.h"
 #include "freertos/task.h"
 #include "sdkconfig.h"
+#include "nvs.h"
+#include "nvs_flash.h"
 
 // Compact periodic Monitor output; retain severity and monotonic timestamp.
 #define MONITOR_LOGI(format, ...) \
@@ -120,6 +122,9 @@ QueueHandle_t storageQueue = nullptr;
 QueueHandle_t storageStatusQueue = nullptr;
 QueueHandle_t journalEventQueue = nullptr;
 std::atomic<uint32_t> journalCommands{0};
+QueueHandle_t batteryCommands = nullptr;
+enum BatteryCommand : uint8_t { BatteryStatus, BatteryFull, BatteryTestFull,
+    BatteryTestEmpty, BatteryCancel, BatteryResume };
 std::atomic<uint32_t> journalDropped{0};
 std::atomic<bool> safetyFault{false};
 bool crashDetectorReadyForTelemetry = false;
@@ -273,6 +278,7 @@ void journalConsoleTask(void *)
 {
     char line[32] = {}; unsigned used=0; bool overflow=false;
     ESP_LOGI(TAG,"EEPROM commands: eeprom dump | eeprom arm (release protected history)");
+    ESP_LOGI(TAG,"Battery commands: battery status | full | test_full | test_empty | cancel | resume (prefix each with battery)");
     for(;;) {
         const int c=std::getchar();
         if(c==EOF) {std::clearerr(stdin); vTaskDelay(pdMS_TO_TICKS(50)); continue;}
@@ -280,6 +286,13 @@ void journalConsoleTask(void *)
             line[used]=0;
             if(!overflow && std::strcmp(line,"eeprom dump")==0) journalCommands.fetch_or(1);
             if(!overflow && std::strcmp(line,"eeprom arm")==0) journalCommands.fetch_or(2);
+            const char *batteryNames[]={"battery status","battery full","battery test_full",
+                "battery test_empty","battery cancel","battery resume"};
+            for(uint8_t i=0;!overflow && i<6;++i) {
+                if(std::strcmp(line,batteryNames[i])==0 &&
+                   (!batteryCommands || xQueueSend(batteryCommands,&i,0)!=pdPASS))
+                    ESP_LOGW(TAG,"Battery command queue unavailable/full; retry");
+            }
             used=0; overflow=false;
         } else if(c==8 || c==127) {if(used) --used;}
         else if(used<sizeof(line)-1) line[used++]=static_cast<char>(c);
@@ -300,6 +313,19 @@ void storageTask(void *)
     batteryConfig.currentOffsetMa = DEMO_BATTERY_CURRENT_OFFSET_MA;
     batteryConfig.dischargeSign = DEMO_BATTERY_DISCHARGE_SIGN;
     batteryConfig.maxGapMs = DEMO_BATTERY_MAX_SAMPLE_GAP_MS;
+    batteryConfig.voltageFilterMs = 5000;
+    nvs_handle_t batteryNvs=0;
+    bool batteryNvsReady=nvs_open("battery",NVS_READWRITE,&batteryNvs)==ESP_OK;
+    uint32_t savedSoc=UINT32_MAX, savedDesign=0, savedCapacity=0;
+    if(batteryNvsReady && nvs_get_u32(batteryNvs,"design",&savedDesign)==ESP_OK &&
+       savedDesign==static_cast<uint32_t>(batteryConfig.designCapacityMah)) {
+        if(nvs_get_u32(batteryNvs,"capacity",&savedCapacity)==ESP_OK && savedCapacity>0 &&
+           batteryConfig.measuredCapacityMah<=0) batteryConfig.measuredCapacityMah=savedCapacity;
+        (void)nvs_get_u32(batteryNvs,"soc",&savedSoc);
+    }
+    if(savedSoc<=10000) ESP_LOGI(TAG,"BATTERY saved SOC=%.2f%%; not auto-restored: off-time charge is unknown. battery resume confirms unchanged pack",
+        static_cast<double>(savedSoc)/100.0);
+    if(!batteryNvsReady) ESP_LOGW(TAG,"BATTERY NVS unavailable; calibration cannot survive reset");
     BatteryEstimator batteryEstimator(batteryConfig);
     ESP_LOGI(TAG, "BATTERY %dS | label=%.0f mAh | INA219 scope=%s | measured capacity=%.0f mAh (0=unknown)",
              DEMO_BATTERY_SERIES_CELLS, static_cast<double>(batteryConfig.designCapacityMah),
@@ -312,6 +338,9 @@ void storageTask(void *)
     bool hasPending=true, eventHealthy=true, writeHealthy=false;
     TickType_t lastPower=xTaskGetTickCount()-pdMS_TO_TICKS(kStoragePeriodMs);
     TickType_t lastEventTry=lastPower;
+    TickType_t lastBatterySave=lastPower;
+    bool batteryDirty=false, lastTestFailed=false, batteryAwaitSample=false;
+    uint32_t persistedSoc=savedSoc;
     uint16_t dumpSlot=FlightRecorder::kSlots;
     uint32_t dumpMaxSequence=0, dumped=0, dumpSkipped=0, droppedSeen=0;
     ESP_LOGI(TAG,"EEPROM session=%lu | pre-incident history=%s",static_cast<unsigned long>(dataLogger.session()),
@@ -346,6 +375,10 @@ void storageTask(void *)
             status.battery = batteryEstimator.update(status.power.busVoltageVolts,
                 status.power.rawCurrentMilliamps, status.powerValid,
                 static_cast<uint32_t>(status.sampledAt * portTICK_PERIOD_MS));
+            batteryAwaitSample=false;
+            if(batteryEstimator.capacityTestFailed() && !lastTestFailed)
+                ESP_LOGW(TAG,"BATTERY capacity test INVALID: missing data, long gap or charging; repeat from full; old SOH retained");
+            lastTestFailed=batteryEstimator.capacityTestFailed();
             // Use the coherent telemetry context as captured, not later sensor data
             // relabelled with an earlier event/control timestamp.
             // Drain critical events before adding a later periodic sample to PRE.
@@ -354,6 +387,46 @@ void storageTask(void *)
                 writeHealthy=dataLogger.appendSample(record)==ESP_OK;
             status.writeOk=writeHealthy;
             xQueueOverwrite(storageStatusQueue, &status);
+        }
+        uint8_t batteryCommand=0;
+        const bool handledBatteryCommand=batteryCommands && xQueueReceive(batteryCommands,&batteryCommand,0)==pdPASS;
+        if(handledBatteryCommand) {
+            bool accepted=true;
+            const bool fresh=status.powerValid && (xTaskGetTickCount()-status.sampledAt)<=pdMS_TO_TICKS(1500) &&
+                std::isfinite(status.power.busVoltageVolts) &&
+                status.power.busVoltageVolts>=batteryConfig.emptyVolts*0.5F;
+            switch(batteryCommand) {
+            case BatteryFull: accepted=fresh && batteryEstimator.setSoc(100); break;
+            case BatteryTestFull: accepted=fresh && batteryEstimator.beginCapacityTest(); break;
+            case BatteryTestEmpty: accepted=fresh && batteryEstimator.finishCapacityTest(); break;
+            case BatteryCancel: batteryEstimator.cancelCapacityTest(); break;
+            case BatteryResume: accepted=fresh && savedSoc<=10000 && batteryEstimator.setSoc(savedSoc/100.0F); break;
+            default: break;
+            }
+            if(batteryCommand!=BatteryStatus) {
+                ESP_LOGI(TAG,"BATTERY command=%u %s",batteryCommand,accepted?"OK":"REJECTED: check PACK scope, fresh sensor, calibration state and saved SOC");
+                if(accepted) {batteryDirty=true; batteryAwaitSample=true;}
+            }
+            ESP_LOGI(TAG,"BATTERY scope=%s | capacity=%.0f/%.0f mAh | test=%s | discharge=%.2f mAh",
+                batteryConfig.measuresWholePack?"PACK":"MOTOR",static_cast<double>(batteryEstimator.measuredCapacityMah()),
+                static_cast<double>(batteryConfig.designCapacityMah),batteryEstimator.capacityTestActive()?"ACTIVE":
+                batteryEstimator.capacityTestFailed()?"INVALID":"IDLE",static_cast<double>(batteryEstimator.testDischargedMah()));
+        }
+        const uint32_t checkpointSoc=status.battery.method==BatterySocMethod::CoulombCount && status.battery.socValid
+            ? static_cast<uint32_t>(std::lround(status.battery.socPercent*100.0F)) : UINT32_MAX;
+        // Save at most once per minute, except explicit calibration or invalidation.
+        // Do not publish a pre-command SOC checkpoint; wait for the next sensor sample.
+        if(batteryNvsReady && !handledBatteryCommand && !batteryAwaitSample && (xTaskGetTickCount()-status.sampledAt)<pdMS_TO_TICKS(200) &&
+           (now-lastBatterySave)>=pdMS_TO_TICKS(1000) &&
+           (batteryDirty || (now-lastBatterySave)>=pdMS_TO_TICKS(60000) ||
+            (persistedSoc<=10000 && checkpointSoc==UINT32_MAX))) {
+            lastBatterySave=now;
+            esp_err_t saved=nvs_set_u32(batteryNvs,"design",static_cast<uint32_t>(batteryConfig.designCapacityMah));
+            if(saved==ESP_OK) saved=nvs_set_u32(batteryNvs,"capacity",static_cast<uint32_t>(std::lround(batteryEstimator.measuredCapacityMah())));
+            if(saved==ESP_OK) saved=nvs_set_u32(batteryNvs,"soc",checkpointSoc);
+            if(saved==ESP_OK) saved=nvs_commit(batteryNvs);
+            if(saved==ESP_OK) {batteryDirty=false; persistedSoc=checkpointSoc;}
+            else ESP_LOGW(TAG,"BATTERY save failed: %s",esp_err_to_name(saved));
         }
         const uint32_t dropped=journalDropped.load();
         if(dropped!=droppedSeen) {
@@ -918,6 +991,9 @@ void controlTask(void *)
 
 extern "C" void app_main(void)
 {
+    const auto nvsErr=nvs_flash_init();
+    if(nvsErr!=ESP_OK) ESP_LOGW(TAG,"NVS initialization failed: %s; stored battery state unavailable",esp_err_to_name(nvsErr));
+    batteryCommands=xQueueCreate(8,sizeof(uint8_t));
 #if CONFIG_FREERTOS_UNICORE
     constexpr BaseType_t controlCore = 0;
 #else

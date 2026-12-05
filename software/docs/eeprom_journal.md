@@ -53,7 +53,7 @@ gửi MQTT và xuất CSV/Excel. Phần tính toán điều khiển và dữ li�
 | `throttle_pct`, `pwm_permille` | Ga 1%; PWM 0,1%, là lệnh điều khiển |
 | `tilt_deg`, `roll_deg` | Góc đo 0,01°; khi MPU không hợp lệ để `nan` |
 | `servo_cmd_deg` | Góc lệnh servo 0,01°, không phải góc trục đo thực tế |
-| `voltage_v`, `current_ma` | Điện áp 1 mV, dòng 1 mA; INA219 hiện chỉ đo nhánh motor |
+| `voltage_v`, `current_ma` | Điện áp 1 mV, dòng 1 mA; INA219 với shunt R100 được cấu hình đo toàn bộ dòng pin/mạch |
 | `lat`, `lon` | Tọa độ bước 0,0000001°; đây là độ phân giải lưu, không phải độ chính xác GPS |
 | `gps_age_ms` | Tuổi của vị trí hợp lệ gần nhất; trống khi chưa biết |
 | `speed_mps`, `sat` | Tốc độ bước 0,01 m/s, số vệ tinh đi kèm số đo GPS |

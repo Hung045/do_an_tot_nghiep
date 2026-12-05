@@ -1,49 +1,22 @@
-# Đồ án tốt nghiệp — hộp đen xe điện
+﻿# Đồ án tốt nghiệp — hệ thống giám sát xe điện
 
-Firmware ESP-IDF cho sa bàn giám sát và cảnh báo xe điện, dùng ESP32 DOIT
-DevKit V1. Project firmware nằm trong [`do_an_tn/`](./do_an_tn/).
+Project gồm firmware ESP32 trong `software/` và tài liệu/sơ đồ phần cứng trong `hardware/`. Hệ thống prototype giám sát trạng thái xe, điều khiển motor và đèn, phát hiện nghiêng bằng MPU6050, đọc GPS, đo điện áp/dòng bằng INA219, ghi nhật ký EEPROM và gửi telemetry qua Wi-Fi/MQTT.
 
-## Bắt đầu nhanh
+## Cấu hình phần cứng đã thống nhất
 
-1. Cài ESP-IDF 5.3.x và extension ESP-IDF cho VS Code.
-2. Mở riêng thư mục `do_an_tn` làm workspace ESP-IDF.
-3. Chọn target ESP32, build; xem pin mặc định và cảnh báo an toàn trong
-   [`do_an_tn/README.md`](./do_an_tn/README.md).
-4. Tạo nhánh riêng cho mỗi tính năng, mở pull request để cộng sự review trước
-   khi gộp vào `main`.
+- ESP32 DOIT DevKit V1.
+- GPIO33: biến trở tay ga; GPIO32: PWM LR7843; GPIO25: PWM driver đèn; GPIO26: C1815 điều khiển relay; GPIO27: tín hiệu servo MG90S.
+- Servo MG90S: tâm 90°, giới hạn lệnh 20–160°.
+- INA219 với shunt R100 (100 mΩ), cấu hình đo dòng toàn bộ mạch/pin.
+- Pin 18650 3S, dung lượng nhãn 10800 mAh; mốc hiển thị điện áp 9,6–12,6 V.
+- LM2596 hạ áp; relay điều khiển qua C1815.
+- PCB được làm thủ công. Kiểm tra đối chiếu chân và đường nguồn với schematic trước khi cấp tải.
 
-## Trạng thái
+## Tài liệu
 
-Hiện là **khung prototype theo component**: demo ADC/PWM, MPU6050 và khóa
-relay đã có. Cấu trúc firmware nằm trong `do_an_tn/components/`:
+- Firmware, build/flash và cấu hình: [software/README.md](software/README.md)
+- Đặc tả hành vi và pin map: [software/SPEC.md](software/SPEC.md)
+- Tài liệu phần cứng: [hardware/readme.md](hardware/readme.md)
+- Kiểm tra hiệu chuẩn pin: [software/docs/battery_calibration.md](software/docs/battery_calibration.md)
 
-- `crash_detector`: đo góc MPU6050 và phát hiện nghiêng kéo dài.
-- `motor_controller`: đọc tay ga, xuất PWM motor và điều khiển relay.
-- `headlight_controller`: xuất PWM đèn.
-- `power_monitor`, `gps_tracker`, `data_logger`: có driver khởi đầu cho
-  INA226, NEO-6M và AT24C256, được lấy mẫu/ghi vòng 1 Hz.
-- `telemetry_link`: vẫn là API khung; Wi-Fi/MQTT/dashboard chưa triển khai.
-- `project_types`: kiểu dữ liệu telemetry và sự kiện dùng chung.
-
-Build đã được kiểm tra với ESP-IDF 5.3.3. Các driver cần được thử trên module
-thực; INA226 mặc định giả định shunt R002/20 A và giá trị này phải khớp phần
-cứng đã mua. Cần kiểm tra lại sơ đồ chân, điện áp logic và cực tính relay trước
-khi cấp nguồn tải.
-
-## Phân chia phát triển gợi ý
-
-- **Điều khiển phần cứng:** `do_an_tn/components/motor_controller`
-- **Nguồn/năng lượng:** xác nhận shunt INA226 và hiệu chuẩn đo; xây dựng mô hình
-  ước lượng pin 3S đã hiệu chuẩn
-- **Định vị:** kiểm thử UART/NMEA ngoài trời, xác nhận tọa độ và dữ liệu stale
-- **Hộp đen:** kiểm thử EEPROM sau mất nguồn và kiểm tra vòng ghi trên module thật
-- **Kết nối:** hoàn thiện `telemetry_link` với MQTT/dashboard; lỗi mạng không
-  được vô hiệu hóa an toàn cục bộ
-
-Khi thêm component, đặt dưới `do_an_tn/components/`, cập nhật `CMakeLists.txt`
-và README của module; không commit `build/`, `sdkconfig` cá nhân, binary hay
-thông tin Wi-Fi/token. Thay đổi pin phải đi cùng cập nhật bảng chân và kiểm tra
-an toàn.
-
-README trong `do_an_tn/` có bảng phân công file theo component và các việc
-cần hoàn thiện cho từng module.
+Firmware hiện là prototype. INA219 chưa tự bảo vệ quá dòng; SOC/SOH và thời gian phản hồi cần được đánh giá bằng phép đo thực tế. Không ghi kết quả thử nghiệm chưa đo được thành số liệu báo cáo.

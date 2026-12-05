@@ -253,7 +253,46 @@ void invalidInputs() {
     }
 }
 
+void calibration() {
+    BatteryEstimator motor(BatteryConfig{});
+    assert(!motor.beginCapacityTest() && !motor.setSoc(100));
+    auto config=countedConfig();
+    BatteryEstimator meter(config);
+    assert(meter.beginCapacityTest());
+    meter.update(12,1000,true,0);
+    assert(!meter.finishCapacityTest());
+    for(uint32_t t=1000;t<=3600000;t+=1000) meter.update(11,1000,true,t);
+    assert(meter.finishCapacityTest());
+    near(meter.measuredCapacityMah(),1000);
+    auto r=meter.update(10,0,true,3601000);
+    near(r.sohPercent,50);near(r.socPercent,0);
+    assert(meter.beginCapacityTest());
+    meter.update(12,1000,true,4000000);
+    meter.update(12,1000,false,4001000);
+    assert(meter.capacityTestFailed() && !meter.finishCapacityTest());
+    near(meter.measuredCapacityMah(),1000);
+    assert(meter.setSoc(60));
+    r=meter.update(12,1000,true,5000000);near(r.socPercent,60);
+    assert(meter.beginCapacityTest());
+    meter.update(12,-100,true,5001000);
+    assert(meter.capacityTestFailed());
+    meter.cancelCapacityTest();assert(!meter.capacityTestFailed());
+    assert(meter.beginCapacityTest());
+    meter.update(12,1000,true,6000000);meter.update(12,1000,true,6010000);
+    assert(meter.capacityTestFailed());
+    assert(!meter.setMeasuredCapacity(-1));
+    assert(meter.setMeasuredCapacity(1500));
+    near(meter.update(11,0,true,6011000).sohPercent,75);
+    config=BatteryConfig{};config.voltageFilterMs=5000;
+    BatteryEstimator filtered(config);
+    auto a=filtered.update(12,0,true,0);
+    auto b=filtered.update(10,0,true,1000);
+    assert(b.socPercent<a.socPercent && b.socPercent>50);
+    unavailable(filtered.update(0.13F,0,true,2000));
+}
+
 int main() {
+    calibration();
     voltageOnly();
     analyticalIntegration();
     continuity();

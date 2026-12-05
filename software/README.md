@@ -320,15 +320,16 @@ failures, valid zero readings, signed current and recovery with fake I2C.
 
 ### Battery SOC / SOH
 
-The installed battery is an 18650 3S pack labelled **10000 mAh**. INA219 measures
-**only the motor branch**, so its current cannot represent total battery use.
+The installed battery is an 18650 3S pack labelled **10800 mAh**. The user has
+confirmed moving INA219 to measure the whole pack; the scope is now PACK.
+Verify all load and charging paths cross the sensor before capacity calibration.
 Current defaults in `components/board_config/include/BoardConfig.h` are:
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `DEMO_BATTERY_DESIGN_CAPACITY_MAH` | `10000.0F` | Pack label, not a measured capacity |
+| `DEMO_BATTERY_DESIGN_CAPACITY_MAH` | `10800.0F` | Pack label, not a measured capacity |
 | `DEMO_BATTERY_MEASURED_CAPACITY_MAH` | `0.0F` | Unknown; enter a measured usable capacity to calculate SOH |
-| `DEMO_BATTERY_CURRENT_MEASURES_WHOLE_PACK` | `0` | Motor branch only; do not enable whole-pack counting with this wiring |
+| `DEMO_BATTERY_CURRENT_MEASURES_WHOLE_PACK` | `1` | Whole-pack measurement confirmed by user; verify wiring and current calibration |
 | `DEMO_BATTERY_INITIAL_SOC_PERCENT` | `-1.0F` | No known initial SOC; coulomb-based SOC disabled |
 
 `BatteryEstimator` currently displays a **rough voltage estimate**:
@@ -344,8 +345,9 @@ SOC, and samples older than 2.5 seconds are not published as current SOC.
 `SOH = clamp(100 * measured capacity / design capacity, 0, 100)` reports only
 capacity-based health, not internal resistance or a full battery diagnosis.
 Until measured capacity is supplied, Monitor prints `SOH=--` and web shows
-unknown. It is never assumed to be 100%. No capacity is learned automatically.
-For example, an **externally measured** 8000 mAh against the 10000 mAh label
+unknown. It is never assumed to be 100%. Capacity can be supplied externally or
+measured with the explicitly started full-to-empty calibration workflow.
+For example, an **externally measured** 8640 mAh against the 10800 mAh label
 would give 80%; this is an example, not a measurement of this pack.
 
 To obtain capacity, use a battery analyzer or electronic load suitable for a
@@ -356,16 +358,22 @@ conditions. Do not use motor runtime until stall or intentionally trip the BMS
 as a capacity test. If you do not have this equipment/specification, leave
 measured capacity at zero. Matching test conditions matter when comparing SOH.
 
-Optional future whole-pack counting requires moving/calibrating the sensor so
+Whole-pack counting requires moving/calibrating the sensor so
 all charge/discharge current is measured within its rated range, setting the
 scope to whole pack, and supplying an independently known initial SOC. Signed
 sensor current **before the display EMA** is integrated once per observation;
 positive corrected current means discharge. A failed read or gap over 2500 ms
-permanently ends counting for that boot; recovered readings fall back to voltage
-estimation. `discharged_mah` is gross discharge observed since startup, not the
-remaining capacity. It is unavailable with the current motor-only installation.
-SOC is not restored from EEPROM: a configured initial SOC is reapplied on
-**every reset**, so it must be revalidated before enabling that mode.
+ends continuous counting; recovered readings fall back to voltage estimation
+until a new SOC reference is explicitly confirmed. `discharged_mah` is gross
+discharge observed since startup (or calibration start), not the
+remaining capacity. It is unavailable when configured for motor-only measurement.
+Measured capacity and SOC checkpoints are stored in NVS separately from EEPROM.
+SOC is not automatically resumed across reset because off-time charge is unknown.
+Keep configured initial SOC at -1; use `battery full` after confirming full charge
+or `battery resume` only after confirming the saved SOC remains applicable.
+Voltage estimation uses a 5-second filter; this reduces noise but does not correct
+load sag or turn voltage into an accurate fuel gauge.
+See [calibration commands, prerequisites and persistence](docs/battery_calibration.md).
 
 Monitor adds one `BATTERY` line; MQTT/web include method and validity. Existing
 Battery estimates are not stored in the journal and do not control the motor or

@@ -27,7 +27,7 @@ using TickType_t=uint32_t;
     "BoardConfig.h": """#pragma once
 #include "esp_err.h"
 #include "driver/i2c.h"
-#define GPIO_NUM_26 26
+#define GPIO_NUM_27 27
 #define I2C_NUM_0 0
 namespace BoardI2c {
 inline int initialize(int) { return 0; }
@@ -75,7 +75,7 @@ int ledc_timer_config(const ledc_timer_config_t* t) {
  return timerError?ESP_FAIL:ESP_OK;
 }
 int ledc_channel_config(const ledc_channel_config_t* c) {
- assert(c->gpio_num==26 && c->channel==2 && c->timer_sel==2);
+ assert(c->gpio_num==27 && c->channel==2 && c->timer_sel==2);
  duty=c->duty; assert(duty==4915); return ESP_OK;
 }
 int ledc_set_duty(int,int ch,uint32_t d){assert(ch==2); duty=d; return pwmError?ESP_FAIL:ESP_OK;}
@@ -84,7 +84,7 @@ int ledc_stop(int,int,uint32_t idle){assert(idle==0);stopped=true;return ESP_OK;
 int BoardI2c::write(int,uint8_t,const uint8_t*,size_t,int){return 0;}
 int BoardI2c::writeRead(int port,uint8_t,const uint8_t* reg,size_t,uint8_t* out,size_t n,int timeout){
  assert(port==0);
- if(*reg==0x3B) assert(timeout<=20);
+ if(*reg==0x3B) assert(timeout<=30);
  if(imuError)return ESP_FAIL;
  if(*reg==0x75){out[0]=0x68;return 0;}
  assert(*reg==0x3B && n==14);
@@ -93,13 +93,14 @@ int BoardI2c::writeRead(int port,uint8_t,const uint8_t* reg,size_t,uint8_t* out,
  return 0;
 }
 int main(){
+ static_assert(DEMO_SERVO_MIN_DEG==20.0F && DEMO_SERVO_MAX_DEG==160.0F);
  {
   AdaptiveServo boundary;
   assert(boundary.initialize()==ESP_OK);
-  for(float roll : {79.0F, -79.0F}) {
+  for(float roll : {59.0F, -59.0F}) {
    assert(boundary.update(roll,true,false,20)==ESP_OK && boundary.tracking());
   }
-  for(float roll : {80.0F, -80.0F, 90.0F, -90.0F}) {
+  for(float roll : {60.0F, -60.0F, 90.0F, -90.0F}) {
    assert(boundary.update(roll,true,false,20)==ESP_OK);
    assert(!boundary.tracking() && boundary.targetDegrees()==90);
   }
@@ -165,7 +166,7 @@ int main(){
  for(int i=0;i<200;i++)s.update(-10,true,false,20);
  assert(std::fabs(s.angleDegrees()-100)<0.251F);
  s.update(std::numeric_limits<float>::quiet_NaN(),true,false,20);assert(!s.tracking());
- s.update(65,true,false,20);assert(s.tracking());
+ s.update(59,true,false,20);assert(s.tracking());
  s.update(85,true,false,20);assert(!s.tracking());
  previous=s.angleDegrees();s.update(-45,true,false,10000);
  assert(std::fabs(s.angleDegrees()-previous)<=3.001F);

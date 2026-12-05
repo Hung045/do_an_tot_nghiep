@@ -18,8 +18,8 @@
 // Center is 1500 us. Calibrate actual angles and mechanical clearance.
 #define DEMO_HEADLIGHT_SERVO_GPIO     GPIO_NUM_27
 #define DEMO_SERVO_CENTER_DEG         90.0F
-#define DEMO_SERVO_MIN_DEG            0.0F
-#define DEMO_SERVO_MAX_DEG            180.0F
+#define DEMO_SERVO_MIN_DEG            20.0F
+#define DEMO_SERVO_MAX_DEG            160.0F
 #define DEMO_SERVO_MIN_PULSE_US       500U
 #define DEMO_SERVO_MAX_PULSE_US       2500U
 #define DEMO_SERVO_GAIN               1.0F
@@ -74,15 +74,16 @@
 #define DEMO_BATTERY_NOMINAL_MILLIVOLTS  11100
 #define DEMO_BATTERY_FULL_MILLIVOLTS     12600
 
-// User's 18650 3S pack label: 10000 mAh. Series cells do not add Ah.
+// User's 18650 3S pack label: 10800 mAh. Series cells do not add Ah.
 // Voltage endpoints above are a rough display scale, NOT protection thresholds.
-#define DEMO_BATTERY_DESIGN_CAPACITY_MAH 10000.0F
-// Enter a measured full-discharge capacity here; 0 means SOH is unknown.
+#define DEMO_BATTERY_DESIGN_CAPACITY_MAH 10800.0F
+// Positive value overrides saved NVS calibration; 0 loads NVS if available.
 #define DEMO_BATTERY_MEASURED_CAPACITY_MAH 0.0F
-// Current installation measures only the motor branch: keep this at 0.
-#define DEMO_BATTERY_CURRENT_MEASURES_WHOLE_PACK 0
-// Optional whole-pack counter only. -1 disables SOC integration.
-// This is reapplied on EVERY reset; SOC is not persisted/restored from EEPROM.
+// User confirmed INA219 moved to the whole-pack current path.
+#define DEMO_BATTERY_CURRENT_MEASURES_WHOLE_PACK 1
+// Optional whole-pack initial reference. -1 waits for a full/resume command.
+// Prefer -1: confirm full/resume via battery commands instead of assuming SOC on every reset.
+// Runtime checkpoints and measured capacity use NVS, separate from EEPROM logs.
 #define DEMO_BATTERY_INITIAL_SOC_PERCENT -1.0F
 #define DEMO_BATTERY_CURRENT_OFFSET_MA   0.0F
 // +1 when INA219 positive current means discharge; -1 for reversed sensing.

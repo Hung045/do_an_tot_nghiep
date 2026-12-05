@@ -57,22 +57,37 @@ BatteryEstimate BatteryEstimator::update(float voltage, float rawCurrentMa,
     result.dischargedMah = static_cast<float>(std::min(
         dischargedMah_, static_cast<double>(std::numeric_limits<float>::max())));
 
-    if (!sampleValid || !positiveFinite(voltage) || !std::isfinite(rawCurrentMa)) {
+    if (!sampleValid || !positiveFinite(voltage) || !std::isfinite(rawCurrentMa) ||
+        (voltageConfigValid_ && (voltage < config_.emptyVolts * 0.5F || voltage > config_.fullVolts * 1.1F))) {
+        if(testing_) {testing_=false; testFailed_=true;}
+        voltageFilterReady_=false;
         continuityLost_ = true;
         hasPrevious_ = false;
         return result;
     }
 
+    if(!voltageFilterReady_ || config_.voltageFilterMs==0) filteredVoltage_=voltage;
+    else {
+        const double elapsed=static_cast<uint32_t>(nowMs-voltageAt_);
+        const double alpha=elapsed/(config_.voltageFilterMs+elapsed);
+        filteredVoltage_+=static_cast<float>(alpha*(voltage-filteredVoltage_));
+    }
+    voltageAt_=nowMs; voltageFilterReady_=true;
+
     if (counterEligible_ && !continuityLost_) {
         const double currentMa = (static_cast<double>(rawCurrentMa) -
                                   config_.currentOffsetMa) * config_.dischargeSign;
+        // A discharge capacity test cannot include charging or missing samples.
+        if(testing_ && currentMa < -20.0) {testing_=false; testFailed_=true;}
         if (hasPrevious_) {
             // Unsigned subtraction intentionally handles the uint32_t wrap.
             const uint32_t elapsedMs = nowMs - previousMs_;
             if (elapsedMs > config_.maxGapMs) {
+                if(testing_) {testing_=false; testFailed_=true;}
                 continuityLost_ = true;
                 hasPrevious_ = false;
             } else {
+                if(testing_ && testDurationMs_<=UINT32_MAX-elapsedMs) testDurationMs_+=elapsedMs;
                 const double hours = static_cast<double>(elapsedMs) / 3600000.0;
                 dischargedMah_ += positiveMean(previousCurrentMa_, currentMa) * hours;
                 if (coulombEligible_) {
@@ -97,10 +112,38 @@ BatteryEstimate BatteryEstimator::update(float voltage, float rawCurrentMa,
         result.method = BatterySocMethod::CoulombCount;
     } else if (voltageConfigValid_) {
         result.socPercent = static_cast<float>(clampPercent(
-            100.0 * (static_cast<double>(voltage) - config_.emptyVolts) /
+            100.0 * (static_cast<double>(filteredVoltage_) - config_.emptyVolts) /
             (static_cast<double>(config_.fullVolts) - config_.emptyVolts)));
         result.socValid = true;
         result.method = BatterySocMethod::VoltageEstimate;
     }
     return result;
+}
+
+bool BatteryEstimator::setSoc(float percent) {
+    if(!counterEligible_ || !positiveFinite(config_.designCapacityMah) || capacityMah_<=0 ||
+       !std::isfinite(percent) || percent<0 || percent>100 || testing_) return false;
+    socPercent_=percent; coulombEligible_=true;
+    continuityLost_=false; hasPrevious_=false; testFailed_=false;
+    return true;
+}
+bool BatteryEstimator::setMeasuredCapacity(float mah) {
+    if(testing_ || !positiveFinite(mah) || !positiveFinite(config_.designCapacityMah)) return false;
+    config_.measuredCapacityMah=mah; capacityMah_=mah;
+    sohPercent_=static_cast<float>(clampPercent(100.0*mah/config_.designCapacityMah));
+    return true;
+}
+bool BatteryEstimator::beginCapacityTest() {
+    if(!setSoc(100)) return false;
+    testing_=true; testFailed_=false; testDurationMs_=0; dischargedMah_=0;
+    return true;
+}
+bool BatteryEstimator::finishCapacityTest() {
+    if(!testing_ || testFailed_ || testDurationMs_<60000 || dischargedMah_<=0) return false;
+    testing_=false;
+    if(!setMeasuredCapacity(static_cast<float>(dischargedMah_))) return false;
+    return setSoc(0);
+}
+void BatteryEstimator::cancelCapacityTest() {
+    testing_=false; testFailed_=false;
 }
