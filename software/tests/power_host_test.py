@@ -14,26 +14,9 @@ using esp_err_t=int;
 constexpr int ESP_OK=0, ESP_FAIL=-1, ESP_ERR_INVALID_ARG=1,
  ESP_ERR_INVALID_STATE=2, ESP_ERR_NOT_FOUND=3, ESP_ERR_TIMEOUT=4;
 """,
-    "freertos/FreeRTOS.h": "#pragma once\n#include <cstdint>\n#define pdMS_TO_TICKS(ms) (ms)\n#define portTICK_PERIOD_MS 1\n",
-"nvs_flash.h": """#pragma once
-#include \"esp_err.h\"
-constexpr int ESP_ERR_NVS_NO_FREE_PAGES=5;
-constexpr int ESP_ERR_NVS_NEW_VERSION_FOUND=6;
-inline esp_err_t nvs_flash_init() { return ESP_OK; }
-""",
-"nvs.h": """#pragma once
-#include \"esp_err.h\"
-#include <cstdint>
-using nvs_handle_t=uint32_t;
-constexpr int NVS_READONLY=0, NVS_READWRITE=1;
-inline esp_err_t nvs_open(const char*,int,nvs_handle_t*) { return ESP_OK; }
-inline esp_err_t nvs_get_u32(nvs_handle_t,const char*,uint32_t*) { return ESP_ERR_NOT_FOUND; }
-inline esp_err_t nvs_set_u32(nvs_handle_t,const char*,uint32_t) { return ESP_OK; }
-inline esp_err_t nvs_commit(nvs_handle_t) { return ESP_OK; }
-inline void nvs_close(nvs_handle_t) {}
-""",
-    "freertos/task.h": "#pragma once\n#include <cstdint>\ninline uint32_t& sohTestTicks() { static uint32_t ticks=0; return ticks; }\ninline void vTaskDelay(int) {}\ninline uint32_t xTaskGetTickCount() { return sohTestTicks(); }\n",
-    "esp_log.h": "#pragma once\n#include \"esp_err.h\"\n#define ESP_LOGI(...) ((void)0)\n#define ESP_LOGW(...) ((void)0)\ninline const char* esp_err_to_name(esp_err_t err) { return err == 0 ? \"OK\" : \"ERROR\"; }\n",
+    "freertos/FreeRTOS.h": "#pragma once\n#define pdMS_TO_TICKS(ms) (ms)\n",
+    "freertos/task.h": "#pragma once\ninline void vTaskDelay(int) {}\n",
+    "esp_log.h": "#pragma once\n#define ESP_LOGI(...) ((void)0)\n",
     "BoardConfig.h": """#pragma once
 #include "esp_err.h"
 #include "driver/i2c.h"
@@ -56,7 +39,6 @@ HARNESS = r'''
 #include "PowerMonitor.h"
 #include "BoardConfig.h"
 #include "driver/i2c.h"
-#include "freertos/task.h"
 #include <cassert>
 #include <cmath>
 #include <cstdio>
@@ -85,11 +67,10 @@ int BoardI2c::writeRead(int port,uint8_t addr,const uint8_t* d,size_t n,uint8_t*
 }
 void unknown(const PowerReading& p) {
  assert(std::isnan(p.busVoltageVolts) && std::isnan(p.currentMilliamps) && std::isnan(p.powerMilliwatts));
- assert(p.stateOfChargePercent==-1.0F);
- assert(p.stateOfHealthPercent==-1.0F);
+ assert(std::isnan(p.rawCurrentMilliamps));
 }
 int main() {
- PowerMonitor m; PowerReading p={12,100,1200,50,-1};
+ PowerMonitor m; PowerReading p={12,100,1200,50};
  assert(m.read(nullptr)==ESP_ERR_INVALID_ARG);
  assert(m.read(&p)==ESP_ERR_INVALID_STATE); unknown(p);
  // Each failed initialization must leave reads disabled.
@@ -123,6 +104,8 @@ int main() {
  assert(std::abs(p.powerMilliwatts-100*20*lsb*1000)<0.01F);
  regs[4]=8192; assert(m.read(&p)==ESP_OK);
  assert(std::abs(p.currentMilliamps-(16384*lsb*1000*0.65F + 8192*lsb*1000*0.35F))<0.01F);
+ // Charge integration must receive this observation, not the display EMA.
+ assert(std::abs(p.rawCurrentMilliamps-8192*lsb*1000)<0.01F);
  regs[4]=0; assert(m.read(&p)==ESP_OK && p.currentMilliamps==0);
  regs[4]=16384;
  regs[2]|=1; assert(m.read(&p)==ESP_ERR_INVALID_STATE); unknown(p);
@@ -131,36 +114,11 @@ int main() {
  regs[5]=0; assert(m.read(&p)==ESP_ERR_INVALID_STATE); unknown(p);
  regs[5]=4194;
  regs[4]=0xC000; assert(m.read(&p)==ESP_OK && p.currentMilliamps<0);
+ assert(std::abs(p.rawCurrentMilliamps-(-16384*lsb*1000))<0.01F);
  for(int r:{2,4,3,5}) {
    failRead=r; assert(m.read(&p)==ESP_ERR_TIMEOUT); unknown(p);
    failRead=-1; assert(m.read(&p)==ESP_OK && std::abs(p.busVoltageVolts-12.0F)<0.001F);
  }
- regs[2]=(2400<<3)|2; assert(m.read(&p)==ESP_OK && p.stateOfChargePercent==0.0F);
- regs[2]=(2775<<3)|2; assert(m.read(&p)==ESP_OK && std::abs(p.stateOfChargePercent-50.0F)<0.01F);
- regs[2]=(3150<<3)|2; assert(m.read(&p)==ESP_OK && p.stateOfChargePercent==100.0F);
- regs[2]=(2300<<3)|2; assert(m.read(&p)==ESP_OK && p.stateOfChargePercent==0.0F);
- regs[2]=(3200<<3)|2; assert(m.read(&p)==ESP_OK && p.stateOfChargePercent==100.0F);
- regs[2]=(3000<<3)|2;
- assert(m.read(&p)==ESP_OK && p.stateOfHealthPercent==-1.0F);
- // A full-to-empty discharge cycle learns capacity once and remains in 0..100%.
- sohTestTicks()=0;
- regs[2]=(3150<<3)|2; regs[4]=0;
- assert(m.read(&p)==ESP_OK);
- sohTestTicks()=3600000;
- regs[2]=(2250<<3)|2; regs[4]=22530;
- assert(m.read(&p)==ESP_OK);
- std::printf("SOH calibrated test=%.3f\\n", p.stateOfHealthPercent);
- assert(std::abs(p.stateOfHealthPercent-100.0F)<0.1F);
- assert(m.read(&p)==ESP_OK);
- // Charging reversal aborts an active SOH cycle.
- sohTestTicks()=7200000;
- regs[2]=(3150<<3)|2; regs[4]=0;
- assert(m.read(&p)==ESP_OK);
- sohTestTicks()=10800000;
- regs[4]=0xC000; assert(m.read(&p)==ESP_OK);
- regs[2]=(2250<<3)|2; assert(m.read(&p)==ESP_OK);
- std::printf("SOH reversal test=%.3f\\n", p.stateOfHealthPercent);
- assert(std::abs(p.stateOfHealthPercent-100.0F)<0.1F);
  // Reinitialization failure must not reuse a previous calibration as readiness.
  busError=true; assert(m.initialize()==ESP_FAIL);
  assert(m.read(&p)==ESP_ERR_INVALID_STATE); unknown(p);
@@ -172,10 +130,7 @@ compiler = sys.argv[1] if len(sys.argv) > 1 else shutil.which("g++")
 # Use the actual board calibration instead of a separate mock calibration.
 board_config = (ROOT / "components/board_config/include/BoardConfig.h").read_text(encoding="utf-8")
 for setting in ("DEMO_INA219_SHUNT_MICRO_OHMS", "DEMO_INA219_MAX_CURRENT_MILLIAMPS",
-                "DEMO_INA219_CURRENT_FILTER_PERCENT", "DEMO_INA219_DISCHARGE_SIGN",
-                "DEMO_BATTERY_EMPTY_MILLIVOLTS", "DEMO_BATTERY_NOMINAL_MILLIVOLTS",
-                "DEMO_BATTERY_FULL_MILLIVOLTS", "DEMO_BATTERY_CUTOFF_MILLIVOLTS",
-                "DEMO_BATTERY_RATED_CAPACITY_MAH"):
+                "DEMO_INA219_CURRENT_FILTER_PERCENT"):
     match = re.search(r"^#define\s+" + setting + r"\s+(\d+)\s*$", board_config, re.MULTILINE)
     if not match:
         raise SystemExit("Missing board setting: " + setting)

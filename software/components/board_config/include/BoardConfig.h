@@ -2,31 +2,40 @@
 
 #include "driver/gpio.h"
 
-#define DEMO_THROTTLE_ADC_CHANNEL    ADC_CHANNEL_6
-#define DEMO_THROTTLE_GPIO           GPIO_NUM_34
+// Classic ESP32: GPIO33 = ADC1 channel 5. Keep channel and GPIO in sync.
+#define DEMO_THROTTLE_ADC_CHANNEL    ADC_CHANNEL_5
+#define DEMO_THROTTLE_GPIO           GPIO_NUM_33
 
 #define DEMO_THROTTLE_ADC_MIN        0
 #define DEMO_THROTTLE_ADC_MAX        4095
 
-#define DEMO_MOTOR_PWM_GPIO          GPIO_NUM_25
-#define DEMO_HEADLIGHT_PWM_GPIO      GPIO_NUM_26
-#define DEMO_RELAY_GPIO              GPIO_NUM_27
+#define DEMO_MOTOR_PWM_GPIO          GPIO_NUM_32
+#define DEMO_HEADLIGHT_PWM_GPIO      GPIO_NUM_25
+#define DEMO_RELAY_GPIO              GPIO_NUM_26
 
-// Positional SG90 (not continuous rotation), independent LEDC timer at 50 Hz.
-#define DEMO_HEADLIGHT_SERVO_GPIO     GPIO_NUM_23
+// Positional MG90S, using a nominal pulse mapping; confirm actual angles on hardware.
+// Independent LEDC timer at 50 Hz; nominal 0..180 degrees maps to 500..2500 us.
+// Center is 1500 us. Calibrate actual angles and mechanical clearance.
+#define DEMO_HEADLIGHT_SERVO_GPIO     GPIO_NUM_27
 #define DEMO_SERVO_CENTER_DEG         90.0F
-#define DEMO_SERVO_MIN_DEG            60.0F
-#define DEMO_SERVO_MAX_DEG            120.0F
-#define DEMO_SERVO_MIN_PULSE_US       1000U
-#define DEMO_SERVO_MAX_PULSE_US       2000U
+#define DEMO_SERVO_MIN_DEG            0.0F
+#define DEMO_SERVO_MAX_DEG            180.0F
+#define DEMO_SERVO_MIN_PULSE_US       500U
+#define DEMO_SERVO_MAX_PULSE_US       2500U
 #define DEMO_SERVO_GAIN               1.0F
-#define DEMO_SERVO_DIRECTION          1
+#define DEMO_SERVO_DIRECTION          -1
 #define DEMO_SERVO_ROLL_ZERO_DEG      0.0F
-#define DEMO_SERVO_DEADBAND_DEG       3.0F
-#define DEMO_SERVO_RATE_DEG_PER_SEC   60.0F
-#define DEMO_SERVO_FILTER_MS          150.0F
+#define DEMO_SERVO_DEADBAND_DEG       0.5F
+#define DEMO_SERVO_CENTER_EXIT_DEG    1.0F
+#define DEMO_SERVO_TARGET_HYST_DEG    0.25F
+#define DEMO_SERVO_RATE_DEG_PER_SEC   50.0F
+#define DEMO_SERVO_FILTER_MS          40.0F
 // MPU mounting: X forward, Y lateral, Z up. Set 0 to use X as lateral axis.
 #define DEMO_MPU_ROLL_USE_Y           1
+// Single-axis roll estimate: gyro fast response, accelerometer drift correction.
+#define DEMO_MPU_ROLL_FILTER_MS       500.0F
+// Bias in signed roll-rate coordinates (gyro X, or -gyro Y for alternate axis).
+#define DEMO_MPU_ROLL_GYRO_BIAS_DPS   0.0F
 
 // MPU6050 has a dedicated hardware bus; slow peripherals share I2C1.
 #define DEMO_MPU_I2C_PORT            I2C_NUM_0
@@ -70,8 +79,23 @@
 // 1: positive current means battery discharge; -1 if shunt wiring produces the opposite sign.
 #define DEMO_INA219_DISCHARGE_SIGN       1
 
-// Relay module is active-low; verify against the actual module before use.
-#define DEMO_RELAY_ACTIVE_LEVEL          0
+// User's 18650 3S pack label: 10000 mAh. Series cells do not add Ah.
+// Voltage endpoints above are a rough display scale, NOT protection thresholds.
+#define DEMO_BATTERY_DESIGN_CAPACITY_MAH 10000.0F
+// Enter a measured full-discharge capacity here; 0 means SOH is unknown.
+#define DEMO_BATTERY_MEASURED_CAPACITY_MAH 0.0F
+// Current installation measures only the motor branch: keep this at 0.
+#define DEMO_BATTERY_CURRENT_MEASURES_WHOLE_PACK 0
+// Optional whole-pack counter only. -1 disables SOC integration.
+// This is reapplied on EVERY reset; SOC is not persisted/restored from EEPROM.
+#define DEMO_BATTERY_INITIAL_SOC_PERCENT -1.0F
+#define DEMO_BATTERY_CURRENT_OFFSET_MA   0.0F
+// +1 when INA219 positive current means discharge; -1 for reversed sensing.
+#define DEMO_BATTERY_DISCHARGE_SIGN      1
+#define DEMO_BATTERY_MAX_SAMPLE_GAP_MS   2500U
+
+// ESP32 -> C1815 -> relay module: GPIO high commands relay ON.
+#define DEMO_RELAY_ACTIVE_LEVEL          1
 
 // Diagnostic frequency for the LR7843 module; confirm output on hardware.
 #define DEMO_PWM_FREQUENCY_HZ            1000

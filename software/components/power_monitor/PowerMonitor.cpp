@@ -3,9 +3,6 @@
 #include <cstdint>
 #include <limits>
 
-#include "nvs.h"
-#include "nvs_flash.h"
-
 #include "BoardConfig.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
@@ -27,22 +24,6 @@ constexpr uint8_t kCalibrationRegister = 0x05;
 constexpr uint16_t kContinuousShuntAndBusConfig = 0x3F77;
 constexpr float kCurrentFilterAlpha =
     static_cast<float>(DEMO_INA219_CURRENT_FILTER_PERCENT) / 100.0F;
-static_assert(DEMO_BATTERY_EMPTY_MILLIVOLTS < DEMO_BATTERY_NOMINAL_MILLIVOLTS &&
-              DEMO_BATTERY_NOMINAL_MILLIVOLTS < DEMO_BATTERY_FULL_MILLIVOLTS,
-              "Battery voltage calibration must be increasing");
-
-float estimateBatterySocPercent(float voltage)
-{
-    constexpr float emptyVoltage = DEMO_BATTERY_EMPTY_MILLIVOLTS / 1000.0F;
-    constexpr float nominalVoltage = DEMO_BATTERY_NOMINAL_MILLIVOLTS / 1000.0F;
-    constexpr float fullVoltage = DEMO_BATTERY_FULL_MILLIVOLTS / 1000.0F;
-    if (voltage <= emptyVoltage) return 0.0F;
-    if (voltage >= fullVoltage) return 100.0F;
-    if (voltage <= nominalVoltage) {
-        return 50.0F * (voltage - emptyVoltage) / (nominalVoltage - emptyVoltage);
-    }
-    return 50.0F + 50.0F * (voltage - nominalVoltage) / (fullVoltage - nominalVoltage);
-}
 
 esp_err_t writeRegister(uint8_t address, uint16_t value)
 {
@@ -96,13 +77,6 @@ esp_err_t PowerMonitor::initialize()
 {
     initialized_ = false;
     hasFilteredCurrent_ = false;
-    sohCycleActive_ = false;
-    sohFullReached_ = false;
-    sohTickInitialized_ = false;
-    cycleDischargeMah_ = 0.0F;
-    lastSohUpdateTick_ = 0;
-    learnedCapacityMah_ = -1.0F;
-    stateOfHealthPercent_ = -1.0F;
     currentLsbAmps_ = 0.0F;
     filteredCurrentMilliamps_ = 0.0F;
     calibration_ = 0;
@@ -161,24 +135,6 @@ esp_err_t PowerMonitor::initialize()
     if (configuration != kContinuousShuntAndBusConfig || calibration != calibration_)
         return ESP_ERR_INVALID_STATE;
 
-    nvs_handle_t nvsHandle = 0;
-    esp_err_t nvsErr = nvs_flash_init();
-    if (nvsErr == ESP_OK || nvsErr == ESP_ERR_NVS_NO_FREE_PAGES || nvsErr == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-        nvsErr = nvs_open("battery_health", NVS_READONLY, &nvsHandle);
-        if (nvsErr == ESP_OK) {
-            uint32_t learnedMah = 0;
-            if (nvs_get_u32(nvsHandle, "learned_mah", &learnedMah) == ESP_OK &&
-                learnedMah >= 100U) {
-                learnedCapacityMah_ = static_cast<float>(learnedMah);
-                stateOfHealthPercent_ = 100.0F * learnedCapacityMah_ /
-                    static_cast<float>(DEMO_BATTERY_RATED_CAPACITY_MAH);
-                stateOfHealthPercent_ = stateOfHealthPercent_ < 0.0F ? 0.0F :
-                    (stateOfHealthPercent_ > 100.0F ? 100.0F : stateOfHealthPercent_);
-            }
-            nvs_close(nvsHandle);
-        }
-    }
-
     initialized_ = true;
     ESP_LOGI("PowerMonitor", "INA219 configured; shunt=%lu uOhm, range=%lu mA; average=64 samples/channel (~68 ms/cycle)",
              static_cast<unsigned long>(DEMO_INA219_SHUNT_MICRO_OHMS),
@@ -193,7 +149,7 @@ esp_err_t PowerMonitor::read(PowerReading *reading)
     }
     // Failed reads must not leave old or plausible zero measurements behind.
     const float unknown = std::numeric_limits<float>::quiet_NaN();
-    *reading = {unknown, unknown, unknown, -1.0F, -1.0F};
+    *reading = {unknown, unknown, unknown, unknown};
     if (!initialized_ || currentLsbAmps_ <= 0.0F) {
         return ESP_ERR_INVALID_STATE;
     }
@@ -242,79 +198,6 @@ esp_err_t PowerMonitor::read(PowerReading *reading)
     reading->currentMilliamps = filteredCurrentMilliamps_;
     reading->powerMilliwatts =
         static_cast<float>(powerRaw) * currentLsbAmps_ * 20.0F * 1000.0F;
-    reading->stateOfChargePercent = estimateBatterySocPercent(reading->busVoltageVolts);
-    updateSohCycle(reading->busVoltageVolts, rawCurrentMilliamps);
-    reading->stateOfHealthPercent = stateOfHealthPercent_;
+    reading->rawCurrentMilliamps = rawCurrentMilliamps;
     return ESP_OK;
-}
-
-void PowerMonitor::updateSohCycle(float voltage, float dischargeMilliamps)
-{
-    constexpr float fullVoltage = DEMO_BATTERY_FULL_MILLIVOLTS / 1000.0F;
-    constexpr float cutoffVoltage = DEMO_BATTERY_CUTOFF_MILLIVOLTS / 1000.0F;
-
-    const uint32_t now = static_cast<uint32_t>(xTaskGetTickCount());
-    if (!sohTickInitialized_) {
-        lastSohUpdateTick_ = now;
-        sohTickInitialized_ = true;
-    }
-
-    const float measuredDischargeMa =
-        DEMO_INA219_DISCHARGE_SIGN * dischargeMilliamps;
-
-    if (measuredDischargeMa < -100.0F) {
-        sohCycleActive_ = false;
-        sohFullReached_ = false;
-        cycleDischargeMah_ = 0.0F;
-    }
-
-    if (voltage >= fullVoltage && measuredDischargeMa <= 100.0F) {
-        sohFullReached_ = true;
-    }
-
-    if (sohFullReached_ && measuredDischargeMa > 100.0F && !sohCycleActive_) {
-        sohCycleActive_ = true;
-        cycleDischargeMah_ = 0.0F;
-    }
-
-    if (sohCycleActive_ && measuredDischargeMa > 100.0F) {
-        const uint32_t elapsedTicks = now - lastSohUpdateTick_;
-        const float elapsedHours = static_cast<float>(elapsedTicks) *
-            static_cast<float>(portTICK_PERIOD_MS) / 3600000.0F;
-        cycleDischargeMah_ += measuredDischargeMa * elapsedHours;
-    }
-
-    if (sohCycleActive_ && voltage <= cutoffVoltage && measuredDischargeMa > 100.0F) {
-        constexpr uint32_t ratedMah = DEMO_BATTERY_RATED_CAPACITY_MAH;
-        if (ratedMah > 0U && cycleDischargeMah_ >= static_cast<float>(ratedMah) * 0.5F) {
-            learnedCapacityMah_ = cycleDischargeMah_;
-            stateOfHealthPercent_ = 100.0F * learnedCapacityMah_ /
-                static_cast<float>(ratedMah);
-            stateOfHealthPercent_ = stateOfHealthPercent_ < 0.0F ? 0.0F :
-                (stateOfHealthPercent_ > 100.0F ? 100.0F : stateOfHealthPercent_);
-
-            nvs_handle_t nvsHandle = 0;
-            esp_err_t nvsErr = nvs_open("battery_health", NVS_READWRITE, &nvsHandle);
-            if (nvsErr == ESP_OK) {
-                const esp_err_t setErr = nvs_set_u32(nvsHandle, "learned_mah",
-                    static_cast<uint32_t>(learnedCapacityMah_ + 0.5F));
-                const esp_err_t commitErr = setErr == ESP_OK
-                    ? nvs_commit(nvsHandle) : setErr;
-                nvs_close(nvsHandle);
-                if (commitErr != ESP_OK) {
-                    ESP_LOGW("PowerMonitor", "SOH NVS save failed: %s", esp_err_to_name(commitErr));
-                }
-            } else {
-                ESP_LOGW("PowerMonitor", "SOH NVS open failed: %s", esp_err_to_name(nvsErr));
-            }
-            ESP_LOGI("PowerMonitor", "SOH calibration complete: learned=%lu mAh, SOH=%.1f%%",
-                     static_cast<unsigned long>(learnedCapacityMah_),
-                     static_cast<double>(stateOfHealthPercent_));
-        }
-        sohCycleActive_ = false;
-        sohFullReached_ = false;
-        cycleDischargeMah_ = 0.0F;
-    }
-
-    lastSohUpdateTick_ = now;
 }

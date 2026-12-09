@@ -22,7 +22,7 @@ software/
     ├── board_config/            Shared default GPIO and peripheral settings
     ├── crash_detector/          MPU6050 tilt measurement and crash threshold
     ├── motor_controller/        Throttle ADC, motor PWM, and relay
-    ├── headlight_controller/    Headlight brightness and adaptive SG90 steering
+    ├── headlight_controller/    Headlight brightness and adaptive MG90S steering
     ├── power_monitor/           INA219 register driver and configurable shunt calibration
     ├── gps_tracker/             NEO-6M UART/NMEA RMC+GGA reader
     ├── data_logger/             AT24C256 CRC-protected circular telemetry log
@@ -42,7 +42,7 @@ priorities; ESP-IDF also runs its own Wi-Fi/MQTT tasks):
 
 | Task | Work | Timing / priority |
 | --- | --- | --- |
-| `vehicle_control` | MPU6050, throttle, safety lock, motor PWM/relay and SG90 | target 20 ms / 5 |
+| `vehicle_control` | MPU6050, throttle, safety lock, motor PWM/relay and MG90S | target 20 ms / 5 |
 | `vehicle_light` | BH1750 and headlight, including fault blinking | 100 ms delay between updates / 4 |
 | `vehicle_telemetry` | GPS, INA219, EEPROM and Monitor logs | GPS polled between snapshots (normally 100 ms); snapshot every second / 3 |
 | `vehicle_network` | Wi-Fi startup and MQTT publishing | waits for queued snapshots / 2 |
@@ -97,7 +97,7 @@ Starting also requires filtered throttle >=5%. Stop and fault paths bypass
 the ramp. A valid unfiltered throttle sample <=2% stops immediately and clears
 the filter and PWM, including brief low-input dips. Logs show throttle and PWM.
 The 50-kohm potentiometer still uses the configured ADC endpoints; resistance
-is not a multiplier for duty. Wire its ends to 3V3/GND and wiper to GPIO34.
+is not a multiplier for duty. Wire its ends to 3V3/GND and wiper to GPIO33.
 This is open-loop duty control, not proportional measured motor speed.
 The startup lock, 5% start threshold and relay settling delay still apply.
 Returning to 0-2% sets PWM zero before opening the relay and returns directly
@@ -112,7 +112,7 @@ LOCKED/READY/RELAY_WAIT/RUNNING/FAULT_LOCKED state.
 Command values are not physical feedback from the relay contacts or PWM pin.
 Live motor, MPU and lighting snapshots are queued every 200 ms (5 Hz), plus
 control-state changes. A separate low-priority storage task reads INA219 and
-writes EEPROM at most once per second; its I2C waits do not block live telemetry.
+writes periodic EEPROM records about once per second, plus queued events; its I2C waits do not block live telemetry.
 Power readings older than 2.5 seconds are invalidated. EEPROM write status is
 the latest completed write result, not an acknowledgement of each live frame.
 Storage and network queues each retain only the newest pending sample.
@@ -127,8 +127,8 @@ fuse before powered testing; this firmware does not provide overcurrent
 protection or detect a disconnected/floating throttle input reliably.
 Identify the module terminals by their printed labels, not physical position.
 Supply the relay module at its rated 5 V, connect control GND to ESP32 GND,
-and connect IN to GPIO27 only after verifying 3.3 V input compatibility and
-that IN does not expose ESP32 to 5 V. Use a separate regulated relay supply
+and drive relay IN through the C1815 stage controlled by GPIO26, with its base
+resistor and pull-down. GPIO high commands relay ON with this stage. Use a separate regulated relay supply
 if needed; do not connect its positive output to ESP32 3V3.
 Use a continuity meter on isolated COM-NO contacts: open when off, closed
 when on. Serial logs and a clicking sound alone do not verify the contacts.
@@ -180,6 +180,39 @@ Shared pin defaults and device settings are in
 
 ## Component hand-off
 
+Lamp roll stabilization uses absolute compensation: `target = 90 - roll`,
+clamped to 50..130 degrees. This gives nominal 1:1 compensation up to +/-40
+ degrees with direct drive, not full stabilization beyond the travel limit.
+The fixed mounting reference is `DEMO_SERVO_ROLL_ZERO_DEG`; startup does not
+learn a new zero. Center entry is at absolute filtered roll <=0.5 degrees,
+exit at >=1 degree; target hysteresis remains 0.25 degrees. Servo smoothing
+is 40 ms with a maximum command rate of 50 degrees/second.
+
+MPU reads accel and gyro together (14-byte burst), explicitly configures +/-2g
+and +/-250 deg/s, and fuses accelerometer roll with gyro X (or -gyro Y for
+alternate mounting). Complementary correction has a 500 ms time constant;
+acceleration magnitude outside 0.8..1.2g disables accel correction for that
+sample. First read, failed-read recovery and gaps over 100 ms reseed from
+accelerometer roll. `DEMO_MPU_ROLL_GYRO_BIAS_DPS` is a manual signed bias
+(default zero); there is no automatic stationary calibration. Crash tilt and
+its 60-degree/200-ms threshold remain accelerometer-based.
+
+This is a single-axis prototype: gyro bias, sustained cornering acceleration,
+combined pitch/yaw motion, servo speed and shaft backlash limit accuracy.
+It does not guarantee a level beam during arbitrary vehicle motion. A servo
+that spins multiple turns under a fixed pulse must be diagnosed separately.
+
+Monitor prints servo status, roll and commanded angle (one decimal place).
+Invalid roll is shown as `nan`; validity, target and nominal pulse width use DEBUG.
+These are software values, not measured shaft angle or pin waveform.
+
+With motor load power disconnected, hold roll near zero for 3 seconds, then
+at +20 degrees for 3 seconds, then zero, -20 degrees, and zero again.
+Expected settled commands are approximately 90, 70, 90, 110, 90 degrees
+(off-center targets have up to 0.25-degree hysteresis). Mark the horn's starting
+position and check physical return. Multiple full shaft rotations are not an
+expected result; diagnose the servo, supply and PWM signal separately if seen.
+
 For the connection test, enter a 2.4 GHz network's SSID and password in
 menuconfig > Vehicle telemetry, save, build, flash, and monitor with motor
 power disconnected. Success logs `Wi-Fi connected, IP=...` and
@@ -198,12 +231,12 @@ Do not publish sdkconfig or passwords.
 | `headlight_controller` | `HeadlightController.cpp` | Tune soft-start and adaptive brightness curve |
 | `power_monitor` | `PowerMonitor.cpp` | Confirm module address/shunt calibration; calibrate battery state-of-charge model |
 | `gps_tracker` | `GpsTracker.cpp` | Test UART2 wiring and NMEA fixes outdoors; validate stale-fix handling |
-| `data_logger` | `DataLogger.cpp` | Test page writes, power-loss recovery, and circular-log reads on the actual EEPROM |
+| `data_logger` | `FlightRecorder.cpp`, `DataLogger.cpp` | JNL3 history/events/PRE, CSV export, verified page writes and legacy reads |
 | `telemetry_link` | `TelemetryLink.cpp` | Configure a private broker if needed; verify topic/payload and reconnect behavior |
 
 Keep motor cut-off local and independent of Wi-Fi. Initialize buses through
 `BoardI2c::initialize(port)` and protect each transaction with that port's
-`BoardI2c::LockGuard`. Keep EEPROM access in the telemetry task; the bus mutex
+`BoardI2c::LockGuard`. Keep EEPROM access in the storage task; the bus mutex
 does not serialize whole multi-page EEPROM operations across multiple callers.
 
 ## Default pin map
@@ -213,11 +246,11 @@ actual board and modules before wiring.
 
 | Function | ESP32 pin |
 | --- | --- |
-| Throttle potentiometer wiper | GPIO34 / ADC1_CHANNEL_6 (oneshot `ADC_CHANNEL_6`) |
-| Motor driver PWM input | GPIO25 |
-| Headlight MOSFET PWM input | GPIO26 |
-| Relay control input | GPIO27 |
-| SG90 positional servo signal | GPIO23 (LEDC timer 2/channel 2, 50 Hz) |
+| Throttle potentiometer wiper | GPIO33 / ADC1_CHANNEL_5 (oneshot `ADC_CHANNEL_5`) |
+| LR7843 motor driver PWM input | GPIO32 |
+| Headlight driver PWM input | GPIO25 |
+| C1815 relay control stage | GPIO26 (high commands relay ON) |
+| MG90S positional servo signal | GPIO27 (LEDC timer 2/channel 2, 50 Hz) |
 | MPU6050 SDA | GPIO21 |
 | MPU6050 SCL | GPIO22 |
 | BH1750 + AT24C256 + INA219 SDA (I2C1) | GPIO18 |
@@ -274,39 +307,103 @@ See the [TI INA219 datasheet](https://www.ti.com/lit/ds/symlink/ina219.pdf).
 Update `DEMO_INA219_SHUNT_MICRO_OHMS` and
 `DEMO_INA219_MAX_CURRENT_MILLIAMPS` in `BoardConfig.h` to match the exact module
 before connecting the load. The driver rejects configurations whose maximum
-current would exceed the INA219 shunt-voltage range. `stateOfChargePercent`
-uses a piecewise voltage estimate calibrated at the configured empty, nominal,
-and full pack voltages. It is a rough 3S estimate, not coulomb counting; load,
-temperature, cell imbalance, and the actual pack chemistry affect accuracy.
-It does not measure state of health, remaining capacity, or individual-cell
-condition. Verify the three voltage thresholds against the actual battery.
+current would exceed the INA219 shunt-voltage range. Battery estimation is
+separate from the sensor driver, as described below.
 
 INA219 initialization and each sample's validity are separate. Monitor prints
 `INA219=READ_ERROR` with the driver error on a failed read instead of zero volts.
 MQTT keeps `power_available` for initialization and adds `power_valid` for the
-current sample; invalid voltage/current are JSON `null`. The existing EEPROM
-float fields store NaN for unavailable power readings, preserving the 64-byte
-layout and CRC. Historical zero records cannot retrospectively be classified.
-SOH is not inferred from bus voltage. The monitor starts a discharge-capacity
-cycle only after reaching the configured full voltage and integrates raw positive
-discharge current until `DEMO_BATTERY_CUTOFF_MILLIVOLTS`. Charging-current reversal
-cancels an incomplete cycle. If at least 50% of the rated capacity is observed,
-the learned capacity is divided by `DEMO_BATTERY_RATED_CAPACITY_MAH`, clamped to
-0–100%, and saved in NVS. Until that complete cycle, `stateOfHealthPercent` and
-MQTT `battery_soh_pct` remain `null`/unknown. Set the nameplate capacity,
-cutoff voltage, and discharge-current sign in `BoardConfig.h` before use.
-
+current sample; invalid voltage/current are JSON `null`. The JNL3 journal stores explicit unknown sentinels and validity flags. Legacy
+records remain readable but historical zero records cannot retrospectively be classified.
 The native test `python tests/power_host_test.py [path-to-g++]` checks init/read
-failures, valid zero readings, signed current, SOC thresholds, SOH unknown-state
-and recovery with fake I2C.
+failures, valid zero readings, signed current and recovery with fake I2C.
 
-The logger stores 64-byte CRC-protected records in a circular region and scans
-the EEPROM at startup to recover the newest complete record after power loss.
-At a 1 Hz sampling rate, 32 KiB stores about 8.5 minutes of history. Verify the
-EEPROM address pins, page size, and I2C voltage before first use.
+### Battery SOC / SOH
+
+The installed battery is an 18650 3S pack labelled **10000 mAh**. INA219 measures
+**only the motor branch**, so its current cannot represent total battery use.
+Current defaults in `components/board_config/include/BoardConfig.h` are:
+
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `DEMO_BATTERY_DESIGN_CAPACITY_MAH` | `10000.0F` | Pack label, not a measured capacity |
+| `DEMO_BATTERY_MEASURED_CAPACITY_MAH` | `0.0F` | Unknown; enter a measured usable capacity to calculate SOH |
+| `DEMO_BATTERY_CURRENT_MEASURES_WHOLE_PACK` | `0` | Motor branch only; do not enable whole-pack counting with this wiring |
+| `DEMO_BATTERY_INITIAL_SOC_PERCENT` | `-1.0F` | No known initial SOC; coulomb-based SOC disabled |
+
+`BatteryEstimator` currently displays a **rough voltage estimate**:
+`SOC = clamp(100 * (voltage - 9.6) / (12.6 - 9.6), 0, 100)`.
+This linear display scale is not a calibrated Li-ion discharge curve. Load,
+temperature, wiring losses and voltage recovery can change the indicated SOC
+without a matching change in stored charge. These endpoints are not protection
+or discharge-test limits. Verify INA219 IN- is sensing battery-branch voltage,
+not a regulated 5 V rail; if an open relay disconnects this sensing point, there
+is no usable battery measurement. Zero voltage and failed reads produce unknown
+SOC, and samples older than 2.5 seconds are not published as current SOC.
+
+`SOH = clamp(100 * measured capacity / design capacity, 0, 100)` reports only
+capacity-based health, not internal resistance or a full battery diagnosis.
+Until measured capacity is supplied, Monitor prints `SOH=--` and web shows
+unknown. It is never assumed to be 100%. No capacity is learned automatically.
+For example, an **externally measured** 8000 mAh against the 10000 mAh label
+would give 80%; this is an example, not a measurement of this pack.
+
+To obtain capacity, use a battery analyzer or electronic load suitable for a
+3S pack with its proper charger and intact BMS. Measure discharged mAh from a
+fully charged pack under the cell/pack manufacturer's specified current and
+termination conditions. The generic name "18650" is not enough to select those
+conditions. Do not use motor runtime until stall or intentionally trip the BMS
+as a capacity test. If you do not have this equipment/specification, leave
+measured capacity at zero. Matching test conditions matter when comparing SOH.
+
+Optional future whole-pack counting requires moving/calibrating the sensor so
+all charge/discharge current is measured within its rated range, setting the
+scope to whole pack, and supplying an independently known initial SOC. Signed
+sensor current **before the display EMA** is integrated once per observation;
+positive corrected current means discharge. A failed read or gap over 2500 ms
+permanently ends counting for that boot; recovered readings fall back to voltage
+estimation. `discharged_mah` is gross discharge observed since startup, not the
+remaining capacity. It is unavailable with the current motor-only installation.
+SOC is not restored from EEPROM: a configured initial SOC is reapplied on
+**every reset**, so it must be revalidated before enabling that mode.
+
+Monitor adds one `BATTERY` line; MQTT/web include method and validity. Existing
+Battery estimates are not stored in the journal and do not control the motor or
+replace the BMS. See [TI's battery gauging comparison](https://www.ti.com/lit/an/sluaar3/sluaar3.pdf)
+for the limits of voltage estimation and charge integration.
+
+Host checks: `python tests/battery_host_test.py [path-to-g++]`,
+`python tests/battery_telemetry_host_test.py [path-to-g++]`, and
+`node tests/battery_web_test.js` (no npm dependencies).
+
+JNL3 adds UTC seconds from NTP/GPS in reserved bytes 56-59 without increasing record size. Older JNL2/TLM1 records remain readable with unknown UTC. Excel/CSV exports show only time (Vietnam UTC+7); raw UTC is kept internally in EEPROM. Unsynchronized timestamps are blank.
+
+The JNL3 flight recorder stores 64-byte CRC-protected records with read-back
+verification: 315 periodic history slots (~5 min 15 s), 5 dedicated startup slots, 128 event slots, 63
+pre-incident slots (~63 s) and one persistent protection marker. The first MPU
+loss, crash or latched fault freezes PRE across resets until explicitly re-armed.
+BOOT records identify sessions/reset causes; FIRST_FIX records the first valid GPS
+position. Control transitions use a separate event queue. GPS retains last known
+position with age and validity; it never substitutes 0,0 for a missing fix.
+
+The first five Excel rows use dedicated STARTUP snapshots (JST1): newest session
+first, initially blank position/time, filled once by that session's first valid
+GPS position and the time it was observed. No boot-time estimation is used.
+If the clock is still unsynchronized, the position is kept with a blank time.
+Flash the updated firmware to start collecting these snapshots; older dumps
+without STARTUP entries show placeholders. Periodic/event ring wrap cannot erase
+them; the sixth session replaces the oldest snapshot.
+
+Type `eeprom dump` then Enter in Monitor to read CSV; type `eeprom arm` only
+after exporting the protected incident to allow PRE to be overwritten again.
+See [the field list, memory map and export guide](docs/eeprom_journal.md).
+`python tools/export_eeprom.py monitor.txt -o eeprom.csv` extracts saved Monitor
+output into a CSV with decoded states/flags. Existing TLM1 records can be dumped
+as LEGACY until overwritten by new logging; initialization does not erase them.
+Verify EEPROM address pins, page size and I2C voltage before first use.
 
 Power the potentiometer from 3.3 V and GND; never connect its wiper to 5 V.
-The throttle is on GPIO34 / ADC1_CH6. Drive the JGA45-370 motor (12 V, marked 1364 rpm) through the
+The throttle is on GPIO33 / ADC1_CH5. Drive the JGA45-370 motor (12 V, marked 1364 rpm) through the
 LR7843 MOSFET module and the relay's appropriately rated contacts; drive the
 12 V headlight LED through a suitable current-limited driver and MOSFET module.
 Never connect motor or lamp current directly to ESP32 pins. Check relay active
@@ -316,18 +413,21 @@ Use the 3S pack's BMS and a charger intended for 3S Li-ion packs (12.6 V
 termination). Fuse the battery output near the pack. The LM2596 is for the
 low-voltage electronics supply, not for powering the motor or headlight.
 
-## Adaptive headlight with SG90
+## Adaptive headlight with MG90S
 
-Use a positional SG90, not a continuous-rotation servo. The implementation lives
+For an ESP32 + MG90S-only test on GPIO27, open the independent
+[`mg90s_test`](mg90s_test/README.md) project. It repeats 90/60/90/120/90-degree
+commands, holding each for 4 seconds and logging pulse widths.
+
+Use a positional MG90S, not a continuous-rotation servo. The implementation lives
 in `components/headlight_controller/AdaptiveServo.cpp`; the control task updates
 it from the same MPU6050 sample used for crash detection. It uses independent
 LEDC timer 2/channel 2 at 50 Hz and 16-bit resolution, leaving motor and lamp
-PWM timers unchanged. See [Espressif LEDC documentation](https://docs.espressif.com/projects/esp-idf/en/v5.5.5/esp32/api-reference/peripherals/ledc.html)
-and [TowerPro SG90 specifications](https://towerpro.com.tw/product/sg90-7/).
+PWM timers unchanged. The pulse mapping matches the successful `mg90s_bench` test; the expanded 50..130 command range requires checking mechanical clearance and calibrating actual shaft angles.
 
-| SG90 lead (verify markings on your servo) | Connection |
+| MG90S lead (verify markings on your servo) | Connection |
 | --- | --- |
-| Orange/yellow, signal | ESP32 GPIO23 |
+| Orange/yellow, signal | ESP32 GPIO27 |
 | Red, supply | Separate regulated servo supply around 5 V, suitable for its starting/stall current |
 | Brown/black, ground | Servo supply ground and ESP32 GND |
 
@@ -339,22 +439,23 @@ suspected damaged I2C modules disconnected during initial servo tests.
 
 Defaults in `BoardConfig.h`:
 
-- Center command 90 degrees; range 60..120 degrees. Mapping uses 1000..2000 us
-  for nominal 0..180 degrees, giving a restricted initial pulse range around
+- Center command 90 degrees; range 50..130 degrees. Mapping uses 500..2500 us
+  for nominal 0..180 degrees (relative -90..+90, center 0), giving an operating pulse range of approximately 1056..1944 us around
   1500 us. Actual angle depends on the servo; calibrate without forcing stops.
-- Gain 1, direction +1, zero offset 0 degrees; 3-degree continuous deadband,
-  150 ms roll filter, maximum command rate 60 degrees/second.
-- MPU mounted X forward, Y lateral, Z up: roll is `atan2(ay, az)` in degrees.
+- Gain 1, direction -1, zero offset 0 degrees; center entry at 0.5 degrees,
+  exit at 1 degree, 40 ms servo filter, maximum command rate 50 degrees/second.
+- MPU mounted X forward, Y lateral, Z up: accelerometer roll is `atan2(ay, az)` and gyro X supplies roll rate.
   `DEMO_MPU_ROLL_USE_Y=0` uses X as the lateral axis for a different mounting.
-  `DEMO_SERVO_DIRECTION=-1` reverses steering; `DEMO_SERVO_ROLL_ZERO_DEG` corrects
+  `DEMO_SERVO_DIRECTION` selects the physical compensation direction; `DEMO_SERVO_ROLL_ZERO_DEG` corrects
   the stationary mounting offset without changing the crash threshold.
 
 Start with motor power disconnected, servo horn/lamp detached and the MPU flat.
 After initialization, install the horn so the lamp faces forward at the center
-command. Orient the servo shaft vertically for horizontal left/right steering.
+command. Orient the servo shaft along the vehicle longitudinal axis for lamp
+roll compensation, not vertically for yaw steering.
 Mount only a lightweight lamp supported without forcing the servo shaft.
 Tilt the MPU slowly in both directions below 60 degrees and check the Monitor's
-`SERVO TRACKING | roll=... | command=... | target=...` line once per second.
+`SERVO TRACKING | roll=... | cmd=...` line once per second.
 Reverse the direction setting if the lamp turns the wrong way. Return flat and
 verify centering. A missing/failed MPU sample, non-finite roll, roll magnitude
 at least 60 degrees, or latched safety fault commands a smooth return to center.
@@ -366,7 +467,7 @@ being generated, not that the servo is physically connected. On startup the
 center pulse can move an off-center servo immediately; do the first test with
 the horn detached. Lamp and servo commands are published in the `lighting`
 object on `vehicle/telemetry` and shown on the dashboard, as well as Monitor.
-They are not stored in EEPROM. The headlight follows BH1750 and blinks on a safety fault.
+Selected lamp/servo command fields are also stored in the JNL3 journal. The headlight follows BH1750 and blinks on a safety fault.
 Servo movement is independent of ambient light, so it can be tested in daylight.
 
 This is a bench prototype based on accelerometer roll. Vehicle acceleration
@@ -385,8 +486,8 @@ prints `GPS UART status=...` once per telemetry snapshot, with cumulative byte,
 checksum-valid sentence and rejected-line counts. `rx_age`/`nmea_age` are ages
 in milliseconds; -1 means never received. UART initialization alone does not
 prove a module is connected. See `web/README.md` for each diagnostic state.
-These fields travel in copied network snapshots; the EEPROM record format is
-unchanged. A GGA quality of zero or an RMC void status invalidates the current
+These fields travel in copied network snapshots; JNL3 stores position validity
+and age rather than all UART diagnostics. A GGA quality of zero or an RMC void status invalidates the current
 fix, and fixes expire after 5 seconds without a valid position update. GGA's
 satellite count reports satellites used in the fix, not all satellites visible.
 
@@ -416,7 +517,7 @@ intentionally not shared. Each collaborator generates their own build and
 - All four I2C modules use the new ESP-IDF master driver through BoardI2c.
   Device handles are cached per bus/address under the existing bus mutex.
   No legacy I2C driver is installed. See the [ESP-IDF I2C guide](https://docs.espressif.com/projects/esp-idf/en/release-v5.5/esp32/api-reference/peripherals/i2c.html).
-- Runtime MPU reads use a 20 ms transaction timeout and do not wait for the
+- Runtime MPU reads use a 30 ms transaction timeout and do not wait for the
   dedicated bus mutex. The first failure stops PWM/relay and enters `SENSOR_WAIT`.
   Three good readings spanning at least 40 ms are required to recover, within
   200 ms of the first failure. Recovery returns to `LOCKED`, requiring throttle
@@ -434,12 +535,13 @@ intentionally not shared. Each collaborator generates their own build and
   Safety-fault blinking still takes priority.
 - MQTT adds `mpu_valid`, `eeprom_write_ok` and `crash_latched`. Initialization
   flags retain their old meaning; invalid MPU tilt is JSON `null`. EEPROM write
-  status describes the current record's write result, not a read-back verification.
-- EEPROM byte 29 now stores the latched crash event rather than the instantaneous
-  tilt threshold. The 64-byte format and CRC remain compatible with old records.
-  `readLatest` returns the flag and startup logs it. Old records cannot recover
-  events that the previous firmware never wrote. Logging remains periodic (1 Hz),
-  so power loss before a successful write can still lose the latest event.
+  status describes the storage task's latest result; JNL3 writes include read-back verification.
+- The JNL3 journal stores the latched crash flag, fault/state and event kind.
+  Legacy TLM1 byte 29 is still decoded for old records. The new writer uses a
+  distinct magic and layout; old firmware cannot decode JNL3. Power loss before
+  a queued event is committed can still lose that event.
+- `tests/flight_recorder_host_test.py` checks JNL3 packing, ring wrap, protected
+  history, sessions, interrupted marker recovery, CRC and legacy decoding.
 
 Run `python tests/sensor_recovery_host_test.py path-to-native-g++` for BH1750
 failure/recovery and EEPROM crash persistence through restart/write failure.
@@ -490,3 +592,7 @@ Before sharing, run `git diff --check`, build using ESP-IDF, and review
 `git status --short` and `git diff`. Configure each developer's Wi-Fi and
 broker settings locally through menuconfig. Hardware test results apply to
 the current motor bench setup; the other modules still need integration tests.
+
+Confirm compensation direction on the actual mounting: a left lean must tilt the
+lamp right. The numerical negative sign alone does not establish physical left/right.
+The servo shaft must be aligned to allow lamp roll compensation, rather than yaw steering.

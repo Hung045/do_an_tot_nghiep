@@ -14,6 +14,9 @@ public:
     esp_err_t readFix(GpsFix *fix);
     // Call from the same task as readFix(); copy the result to other tasks.
     GpsDiagnostics diagnostics() const;
+    // Age of the actual accepted fix, not the last call to readFix().
+    uint32_t fixAgeMs() const;
+    uint32_t utcSeconds() const;
 
 private:
     void consumeByte(uint8_t byte);
@@ -24,6 +27,8 @@ private:
     GpsFix latestFix_ = {};
     TickType_t lastFixAt_ = 0;
     bool hasFix_ = false;
+    uint32_t utcSeconds_ = 0;
+    TickType_t utcReceivedAt_ = 0;
     bool initialized_ = false;
     bool uartError_ = false;
     bool receivedAny_ = false;

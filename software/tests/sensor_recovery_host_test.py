@@ -18,7 +18,7 @@ headers['freertos/task.h'] += '\nvoid vTaskDelay(TickType_t);\n'
 headers['driver/i2c.h'] += '\nnamespace BoardI2c { int read(int,uint8_t,uint8_t*,size_t,int); }\n'
 headers['driver/ledc.h'] += '\nusing ledc_timer_bit_t=int; constexpr int LEDC_TIMER_1=1,LEDC_CHANNEL_1=1;\n'
 headers['BoardConfig.h'] = headers['BoardConfig.h'].replace('LockGuard(int,int)', 'LockGuard(int,int=0)')
-headers['BoardConfig.h'] += '\n#define I2C_NUM_1 1\n#define GPIO_NUM_26 26\n'
+headers['BoardConfig.h'] += '\n#define I2C_NUM_1 1\n#define GPIO_NUM_25 25\n#define GPIO_NUM_26 26\n'
 board = (ROOT / 'components/board_config/include/BoardConfig.h').read_text(encoding='utf-8')
 for line in board.splitlines():
     if re.match(r'#define DEMO_(AUX_I2C_PORT|BH1750_ADDRESS|AT24C256_|HEADLIGHT_PWM_GPIO|PWM_)', line):

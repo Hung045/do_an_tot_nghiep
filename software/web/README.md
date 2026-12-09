@@ -3,7 +3,8 @@
 Giao diện chính gồm trạng thái xe, mức điều khiển PWM/tay ga, góc nghiêng,
 GPS, bản đồ và sự kiện gần nhất. Mở **Chi tiết kỹ thuật** để xem ADC,
 relay, bộ lọc, trạng thái module, biểu đồ và JSON MQTT. PWM là duty lệnh,
-không phải công suất điện đo được. Trạng thái đèn chưa được gửi qua MQTT.
+không phải công suất điện đo được. Khối nguồn hiển thị điện áp, dòng, SOC/SOH;
+khối ánh sáng hiển thị các lệnh đèn/servo gửi qua MQTT.
 
 Bản đồ dùng Leaflet/OpenStreetMap và cần Internet để tải ảnh nền. Nút
 **Bám theo xe** cho phép dừng tự dịch chuyển bản đồ để xem vùng khác.
@@ -120,7 +121,7 @@ MQTT đang cập nhật không có nghĩa GPS đã định vị. Firmware cũ kh
 trường chẩn đoán vẫn hiển thị được, nhưng không phân biệt được mất UART và
 chưa có fix. Sau khi cập nhật web, nhấn Ctrl+F5.
 
-## Đèn pha và SG90
+## Đèn pha và MG90S
 
 ### Phục hồi MPU và khóa an toàn
 
@@ -149,13 +150,17 @@ Sau khi flash và cập nhật web, nhấn **Ctrl+F5**.
 
 ### Kiểm tra trên bàn
 
-1. Ngắt nguồn tải động cơ. SG90: tín hiệu GPIO23, nguồn ổn áp riêng khoảng 5 V,
-   GND nguồn servo nối chung GND ESP32. Không cấp SG90 bằng 3V3 hoặc pin 3S trực tiếp.
+1. Ngắt nguồn tải động cơ. MG90S: tín hiệu GPIO27, nguồn ổn áp riêng khoảng 5 V,
+   GND nguồn servo nối chung GND ESP32. Không cấp MG90S bằng 3V3 hoặc pin 3S trực tiếp.
 2. Khởi động khi MPU nằm phẳng, chưa gắn tay servo/đèn. Xác nhận lệnh gần 90°,
-   sau đó tắt nguồn và lắp tay servo để đèn hướng thẳng. Trục servo đặt đứng
-   để đèn quay trái/phải; dùng đèn nhẹ và để dây đủ chùng.
+   sau đó tắt nguồn và lắp tay servo để đèn hướng thẳng. Trục servo đặt dọc thân xe
+   để đèn nghiêng bù trái/phải; dùng đèn nhẹ và để dây đủ chùng.
 3. Nghiêng MPU lần lượt trái/phải khoảng 15–30°. Góc mục tiêu và góc lệnh phải
-   đổi mượt, trong giới hạn mặc định 60–120°. Về phẳng thì trở về giữa.
+   đổi mượt và ngược chiều roll theo tỷ lệ 1:1, trong giới hạn mặc định 50–130°.
+   Roll +20° → lệnh khoảng 70°, roll −20° → khoảng 110°. Về phẳng thì trở về giữa.
+   Đây là lệnh, cần kiểm tra góc thật; servo quay nhiều vòng ở bài thử độc lập
+   chưa đáp ứng yêu cầu giữ vị trí. Bộ lọc gyro/gia tốc không bảo đảm giữ ngang
+   khi cua kéo dài hoặc chuyển động mạnh, và không bù chúi/ngửa bằng một trục.
 4. Nếu quay ngược hướng mong muốn, đổi `DEMO_SERVO_DIRECTION` từ `1` thành `-1`
    trong `BoardConfig.h`, build/flash lại. Nếu mặt phẳng lắp bị lệch, chỉnh
    `DEMO_SERVO_ROLL_ZERO_DEG` theo góc roll đo khi xe đứng thẳng.
@@ -164,7 +169,7 @@ Sau khi flash và cập nhật web, nhấn **Ctrl+F5**.
 6. Nghiêng trên 60° lâu hơn 200 ms: khóa an toàn, đèn nhấp nháy, servo về giữa.
    Dựng lại, trả ga về 0 và reset để chạy tiếp. Kiểm tra đèn/servo thực tế,
    không chỉ nhìn lệnh trên web. Đèn 3 V vẫn cần nguồn/driver phù hợp riêng;
-   GPIO26 chỉ là tín hiệu điều khiển driver đèn.
+   GPIO25 chỉ là tín hiệu điều khiển driver đèn.
 
 ## Trạng thái INA219
 
@@ -180,3 +185,32 @@ lần đọc hiện tại thành công và các giá trị hữu hạn. Khi đ�
 vẫn được hiển thị bình thường, nhưng không xác nhận đường đo tải đã nối đúng.
 Số đo dòng còn phụ thuộc cấu hình shunt đúng với module.
 Firmware cũ thiếu `power_valid` được ghi rõ là chưa có xác nhận số đo.
+
+## SOC và SOH của pin
+
+Pin hiện tại: 18650 3S, nhãn 10000 mAh. INA219 chỉ đo dòng **nhánh motor**.
+SOC đang là ước lượng thô theo điện áp, có thể giảm khi tải chạy và tăng lại
+khi tải dừng. SOH hiện chưa xác định vì chưa đo dung lượng thực tế; không mặc
+định là 100%. Cấu hình và cách nhập dung lượng nằm trong phần Battery SOC / SOH
+của `software/README.md` và các hằng `DEMO_BATTERY_*` trong `BoardConfig.h`.
+
+Trường `battery` trong `vehicle/telemetry`:
+
+| Trường | Ý nghĩa |
+| --- | --- |
+| `soc_pct` | 0–100 hoặc `null` khi chưa có SOC hợp lệ |
+| `soh_pct` | Tỷ lệ dung lượng thực đo/danh định, 0–100; `null` khi chưa đo |
+| `soc_method` | `voltage_estimate`, `coulomb_count` hoặc `unavailable` |
+| `discharged_mah` | Lượng xả tích lũy quan sát trong phiên; `null` với mạch hiện tại |
+| `counting_valid` | Chỉ đúng khi đo toàn pin và quan sát dòng không bị gián đoạn |
+| `current_scope` | `motor` (hiện tại) hoặc `pack` |
+
+Firmware loại số đo cũ quá 2,5 giây; web ẩn SOC khi `power_valid:false`
+hoặc không nhận telemetry trong 5 giây. SOH đã nhập là tỷ lệ tĩnh nên vẫn
+có thể hiển thị khi mất số đo điện áp. Firmware cũ thiếu `battery` vẫn dùng được,
+nhưng không hiển thị SOC/SOH giả. Nhấn Ctrl+F5 sau khi cập nhật web.
+
+Kiểm tra: khi đứng yên so điện áp INA219 với đồng hồ; đối chiếu SOC trên Monitor
+và web; ngắt kết nối dữ liệu để xác nhận SOC bị ẩn và thông báo dữ liệu cũ.
+Chạy `node tests/battery_web_test.js` từ thư mục `software` để kiểm tra xử lý
+schema, firmware cũ, dữ liệu mất/cũ và SOH chưa biết.

@@ -3,19 +3,25 @@
 #include <cstdint>
 #include <atomic>
 #include <limits>
+#include <cstring>
+#include <algorithm>
 
 #include "BoardConfig.h"
 #include "CrashDetector.h"
 #include "MpuHealth.h"
 #include "DataLogger.h"
+#include "FlightRecorder.h"
 #include "GpsTracker.h"
 #include "HeadlightController.h"
 #include "AdaptiveServo.h"
 #include "MotorController.h"
 #include "PowerMonitor.h"
+#include "BatteryEstimator.h"
 #include "ProjectTypes.h"
 #include "TelemetryLink.h"
+#include "VehicleClock.h"
 #include "esp_log.h"
+#include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/task.h"
@@ -55,6 +61,7 @@ struct TelemetrySnapshot {
     float servoDegrees;
     float servoTargetDegrees;
     bool rollValid;
+    bool tiltValid;
     bool servoReady;
     bool servoTracking;
     const char *faultReason;
@@ -65,10 +72,9 @@ struct NetworkSnapshot {
     TelemetryRecord record;
     GpsDiagnostics gpsDiagnostics;
     bool powerValid;
-    float batterySocPercent;
-    float batterySohPercent;
     bool eepromWriteOk;
     LightingTelemetry lighting;
+    BatteryTelemetry battery;
 };
 
 struct LightSnapshot {
@@ -81,6 +87,7 @@ struct LightSnapshot {
 
 struct StorageSnapshot {
     PowerReading power;
+    BatteryEstimate battery;
     bool powerValid;
     bool writeOk;
     TickType_t sampledAt;
@@ -88,7 +95,7 @@ struct StorageSnapshot {
 
 // Khai báo toàn bộ các Module của cả nhóm
 CrashDetector crashDetector;
-DataLogger dataLogger;
+FlightRecorder dataLogger;
 GpsTracker gpsTracker;
 MotorController motor;
 HeadlightController headlight;
@@ -102,6 +109,9 @@ QueueHandle_t crashQueue = nullptr;
 QueueHandle_t lightQueue = nullptr;
 QueueHandle_t storageQueue = nullptr;
 QueueHandle_t storageStatusQueue = nullptr;
+QueueHandle_t journalEventQueue = nullptr;
+std::atomic<uint32_t> journalCommands{0};
+std::atomic<uint32_t> journalDropped{0};
 std::atomic<bool> safetyFault{false};
 bool crashDetectorReadyForTelemetry = false;
 bool powerMonitorReadyForTelemetry = false;
@@ -162,10 +172,9 @@ void networkTask(void *)
         if (sampleAgeMs() <= 1500U) {
             systemErr = telemetry.publishTelemetry(
                 frame.record, crashDetectorReadyForTelemetry, gpsTrackerReadyForTelemetry,
-                powerMonitorReadyForTelemetry, frame.powerValid, frame.batterySocPercent,
-                frame.batterySohPercent,
+                powerMonitorReadyForTelemetry, frame.powerValid,
                 dataLoggerReadyForTelemetry, frame.gpsDiagnostics,
-                snapshot.rollValid, frame.eepromWriteOk, frame.lighting);
+                snapshot.rollValid, frame.eepromWriteOk, frame.lighting, frame.battery);
         }
         const uint32_t elapsedMs = (xTaskGetTickCount() - started) * portTICK_PERIOD_MS;
         if (elapsedMs >= 500U ||
@@ -199,26 +208,170 @@ void headlightTask(void *)
     }
 }
 
+uint8_t journalFault(const TelemetrySnapshot &s)
+{
+    if (s.crashEvent) return 5;
+    if (s.state == ControlState::SensorWait) return 2;
+    if (!s.faultReason || !*s.faultReason) return 0;
+    if (std::strstr(s.faultReason, "unavailable")) return 1;
+    if (std::strstr(s.faultReason, "MPU6050")) return 2;
+    if (std::strstr(s.faultReason, "ADC")) return 3;
+    if (std::strstr(s.faultReason, "allocation")) return 6;
+    return 4;
+}
+
+JournalRecord journalControl(const TelemetrySnapshot &s, JournalRecord r)
+{
+    const uint32_t delta = s.uptimeMilliseconds - r.uptimeMs;
+    // Context is an earlier telemetry snapshot; never label future context as past.
+    if (delta < 0x80000000U) {
+        if ((r.flags & J_POSITION) && r.gpsAgeMs != UINT32_MAX)
+            r.gpsAgeMs = static_cast<uint32_t>(std::min<uint64_t>(uint64_t(r.gpsAgeMs)+delta, UINT32_MAX-1ULL));
+        if (r.sourceAgeMs != UINT16_MAX)
+            r.sourceAgeMs = static_cast<uint16_t>(std::min<uint32_t>(uint32_t(r.sourceAgeMs)+delta, UINT16_MAX-1U));
+    } else {
+        r.flags &= ~(J_POSITION | J_GPS | J_POWER | J_LIGHT);
+        r.gpsAgeMs=UINT32_MAX; r.sourceAgeMs=UINT16_MAX;
+    }
+    if (r.gpsAgeMs >= 5000) {r.flags &= ~J_GPS; r.speedMps=NAN;}
+    if (r.sourceAgeMs > 2500) {r.flags &= ~J_POWER; r.voltage=r.currentMa=NAN;}
+    r.uptimeMs=s.uptimeMilliseconds;
+    r.utcSeconds=VehicleClock::now();
+    r.flags &= ~(J_MPU|J_RELAY|J_CRASH|J_SERVO|J_TRACKING);
+    if(s.tiltValid) r.flags|=J_MPU;
+    if(s.relayOn) r.flags|=J_RELAY;
+    if(s.crashEvent) r.flags|=J_CRASH;
+    if(s.servoReady) r.flags|=J_SERVO;
+    if(s.servoTracking) r.flags|=J_TRACKING;
+    r.tilt=s.tiltValid ? s.tiltDegrees : NAN;
+    r.roll=s.tiltValid ? s.rollDegrees : NAN;
+    r.servo=s.servoReady ? s.servoDegrees : NAN;
+    r.throttle=static_cast<uint8_t>(std::min<uint32_t>(s.throttlePercent,100U));
+    r.pwmPermille=static_cast<uint16_t>(s.dutyPermille);
+    r.state=static_cast<uint8_t>(s.state); r.fault=journalFault(s);
+    return r;
+}
+
+bool queueJournalEvent(const JournalRecord &r)
+{
+    if (journalEventQueue && xQueueSend(journalEventQueue,&r,0)==pdPASS) return true;
+    journalDropped.fetch_add(1);
+    return false;
+}
+
+// Only reads console input; EEPROM access stays in storageTask.
+void journalConsoleTask(void *)
+{
+    char line[32] = {}; unsigned used=0; bool overflow=false;
+    ESP_LOGI(TAG,"EEPROM commands: eeprom dump | eeprom arm (release protected history)");
+    for(;;) {
+        const int c=std::getchar();
+        if(c==EOF) {std::clearerr(stdin); vTaskDelay(pdMS_TO_TICKS(50)); continue;}
+        if(c=='\r' || c=='\n') {
+            line[used]=0;
+            if(!overflow && std::strcmp(line,"eeprom dump")==0) journalCommands.fetch_or(1);
+            if(!overflow && std::strcmp(line,"eeprom arm")==0) journalCommands.fetch_or(2);
+            used=0; overflow=false;
+        } else if(c==8 || c==127) {if(used) --used;}
+        else if(used<sizeof(line)-1) line[used++]=static_cast<char>(c);
+        else overflow=true;
+    }
+}
+
 // Slow auxiliary I2C work never blocks assembling live motor/GPS frames.
 void storageTask(void *)
 {
+    BatteryConfig batteryConfig;
+    batteryConfig.emptyVolts = DEMO_BATTERY_EMPTY_MILLIVOLTS / 1000.0F;
+    batteryConfig.fullVolts = DEMO_BATTERY_FULL_MILLIVOLTS / 1000.0F;
+    batteryConfig.designCapacityMah = DEMO_BATTERY_DESIGN_CAPACITY_MAH;
+    batteryConfig.measuredCapacityMah = DEMO_BATTERY_MEASURED_CAPACITY_MAH;
+    batteryConfig.measuresWholePack = DEMO_BATTERY_CURRENT_MEASURES_WHOLE_PACK != 0;
+    batteryConfig.initialSocPercent = DEMO_BATTERY_INITIAL_SOC_PERCENT;
+    batteryConfig.currentOffsetMa = DEMO_BATTERY_CURRENT_OFFSET_MA;
+    batteryConfig.dischargeSign = DEMO_BATTERY_DISCHARGE_SIGN;
+    batteryConfig.maxGapMs = DEMO_BATTERY_MAX_SAMPLE_GAP_MS;
+    BatteryEstimator batteryEstimator(batteryConfig);
+    ESP_LOGI(TAG, "BATTERY %dS | label=%.0f mAh | INA219 scope=%s | measured capacity=%.0f mAh (0=unknown)",
+             DEMO_BATTERY_SERIES_CELLS, static_cast<double>(batteryConfig.designCapacityMah),
+             batteryConfig.measuresWholePack ? "PACK" : "MOTOR",
+             static_cast<double>(batteryConfig.measuredCapacityMah));
+    StorageSnapshot status = {};
+    JournalRecord pending;
+    pending.kind=JournalKind::Boot;
+    pending.resetReason=static_cast<uint8_t>(esp_reset_reason());
+    bool hasPending=true, eventHealthy=true, writeHealthy=false;
+    TickType_t lastPower=xTaskGetTickCount()-pdMS_TO_TICKS(kStoragePeriodMs);
+    TickType_t lastEventTry=lastPower;
+    uint16_t dumpSlot=FlightRecorder::kSlots;
+    uint32_t dumpMaxSequence=0, dumped=0, dumpSkipped=0, droppedSeen=0;
+    ESP_LOGI(TAG,"EEPROM session=%lu | pre-incident history=%s",static_cast<unsigned long>(dataLogger.session()),
+             dataLogger.frozen()?"FROZEN":"RECORDING");
     for (;;) {
-        TelemetryRecord record = {};
-        if (xQueueReceive(storageQueue, &record, portMAX_DELAY) != pdPASS) continue;
-        StorageSnapshot status = {};
-        const esp_err_t err = powerMonitorReadyForTelemetry
-            ? powerMonitor.read(&status.power) : ESP_ERR_INVALID_STATE;
-        status.powerValid = err == ESP_OK && std::isfinite(status.power.busVoltageVolts) &&
-                            std::isfinite(status.power.currentMilliamps);
-        status.sampledAt = xTaskGetTickCount();
-        record.busVoltageVolts = status.powerValid ? status.power.busVoltageVolts :
-            std::numeric_limits<float>::quiet_NaN();
-        record.currentMilliamps = status.powerValid ? status.power.currentMilliamps :
-            std::numeric_limits<float>::quiet_NaN();
-        status.writeOk = dataLoggerReadyForTelemetry && dataLogger.append(record) == ESP_OK;
-        xQueueOverwrite(storageStatusQueue, &status);
-        // No catch-up writes: consume only the latest pending sample next time.
-        vTaskDelay(pdMS_TO_TICKS(kStoragePeriodMs));
+        const TickType_t now=xTaskGetTickCount();
+        if(!hasPending && journalEventQueue)
+            hasPending=xQueueReceive(journalEventQueue,&pending,0)==pdPASS;
+        if(hasPending && static_cast<TickType_t>(now-lastEventTry)>=pdMS_TO_TICKS(250)) {
+            lastEventTry=now;
+            const auto eventErr=dataLoggerReadyForTelemetry ? dataLogger.appendEvent(pending) : ESP_ERR_INVALID_STATE;
+            eventHealthy=eventErr==ESP_OK;
+            writeHealthy=eventHealthy;
+            if(eventHealthy) {
+                ESP_LOGI(TAG,"EEPROM EVENT %s | t=%lu ms | session=%lu | pre=%s",FlightRecorder::kindName(pending.kind),
+                         static_cast<unsigned long>(pending.uptimeMs),static_cast<unsigned long>(dataLogger.session()),
+                         dataLogger.frozen()?"FROZEN":"RECORDING");
+                hasPending=false;
+            }
+        }
+        if(static_cast<TickType_t>(now-lastPower)>=pdMS_TO_TICKS(kStoragePeriodMs)) {
+            lastPower=now;
+            JournalRecord record;
+            const bool haveRecord=xQueuePeek(storageQueue,&record,0)==pdPASS &&
+                static_cast<uint32_t>(xTaskGetTickCount()*portTICK_PERIOD_MS)-record.uptimeMs<=1500U;
+            const esp_err_t err = powerMonitorReadyForTelemetry
+                ? powerMonitor.read(&status.power) : ESP_ERR_INVALID_STATE;
+            status.powerValid = err == ESP_OK && std::isfinite(status.power.busVoltageVolts) &&
+                                std::isfinite(status.power.currentMilliamps);
+            status.sampledAt = xTaskGetTickCount();
+            // Integrate each sensor observation once, never cached telemetry frames.
+            status.battery = batteryEstimator.update(status.power.busVoltageVolts,
+                status.power.rawCurrentMilliamps, status.powerValid,
+                static_cast<uint32_t>(status.sampledAt * portTICK_PERIOD_MS));
+            // Use the coherent telemetry context as captured, not later sensor data
+            // relabelled with an earlier event/control timestamp.
+            // Drain critical events before adding a later periodic sample to PRE.
+            const bool eventsWaiting=hasPending || (journalEventQueue && uxQueueMessagesWaiting(journalEventQueue)>0);
+            if(haveRecord && dataLoggerReadyForTelemetry && eventHealthy && !eventsWaiting)
+                writeHealthy=dataLogger.appendSample(record)==ESP_OK;
+            status.writeOk=writeHealthy;
+            xQueueOverwrite(storageStatusQueue, &status);
+        }
+        const uint32_t dropped=journalDropped.load();
+        if(dropped!=droppedSeen) {
+            ESP_LOGW(TAG,"EEPROM event queue overflow/unavailable: dropped=%lu",static_cast<unsigned long>(dropped));
+            droppedSeen=dropped;
+        }
+        const auto commands=journalCommands.exchange(0);
+        if(commands&2) {
+            const auto err=dataLoggerReadyForTelemetry ? dataLogger.armHistory() : ESP_ERR_INVALID_STATE;
+            ESP_LOGI(TAG,"EEPROM arm protected history: %s",esp_err_to_name(err));
+        }
+        if((commands&1) && dataLoggerReadyForTelemetry) {
+            dumpSlot=0; dumped=dumpSkipped=0; dumpMaxSequence=dataLogger.sequence();
+            ESP_LOGI(TAG,"EEPROM DUMP BEGIN | order=physical slots; sort by session/seq | bound=%lu",
+                     static_cast<unsigned long>(dumpMaxSequence));
+            FlightRecorder::printCsvHeader();
+        }
+        if(dumpSlot<FlightRecorder::kSlots) {
+            JournalRecord r; const auto err=dataLogger.readSlot(dumpSlot,&r);
+            if(err==ESP_OK && (r.kind==JournalKind::Legacy || static_cast<int32_t>(r.sequence-dumpMaxSequence)<=0)) {
+                FlightRecorder::printCsv(dumpSlot,r); ++dumped;
+            } else ++dumpSkipped;
+            if(++dumpSlot==FlightRecorder::kSlots)
+                ESP_LOGI(TAG,"EEPROM DUMP END | rows=%lu | empty/bad/newer/read-error=%lu",
+                         static_cast<unsigned long>(dumped),static_cast<unsigned long>(dumpSkipped));
+        }
+        vTaskDelay(pdMS_TO_TICKS(20));
     }
 }
 
@@ -226,6 +379,9 @@ void telemetryTask(void *)
 {
     PowerReading powerReading = {};
     GpsFix gpsFix = {};
+    GpsFix lastPosition = {};
+    uint32_t lastPositionAt=0;
+    bool havePosition=false, firstFixQueued=false;
     bool crashQueued = false;
     float ambientLux = -1.0F;
     uint32_t lightDuty = 0;
@@ -243,6 +399,7 @@ void telemetryTask(void *)
         // Drain UART between snapshots (normally every 100 ms).
         if (gpsTrackerReadyForTelemetry) {
             const esp_err_t gpsErr = gpsTracker.readFix(&gpsFix);
+            VehicleClock::offerGps(gpsTracker.utcSeconds());
             if (gpsErr != ESP_OK && gpsErr != ESP_ERR_NOT_FOUND) {
                 gpsFix = {};
             }
@@ -256,25 +413,64 @@ void telemetryTask(void *)
             static_cast<TickType_t>(xTaskGetTickCount() - storage.sampledAt) <= pdMS_TO_TICKS(2500);
         powerReading = storage.power;
         const bool powerValid = storageFresh && storage.powerValid;
-        const float batterySocPercent = powerValid ? storage.power.stateOfChargePercent : -1.0F;
-        const float batterySohPercent = powerValid ? storage.power.stateOfHealthPercent : -1.0F;
+        BatteryTelemetry battery;
+        battery.wholePackCurrent = DEMO_BATTERY_CURRENT_MEASURES_WHOLE_PACK != 0;
+        if (powerValid && storage.battery.socValid) {
+            battery.socPercent = storage.battery.socPercent;
+            battery.coulombCounting = storage.battery.method == BatterySocMethod::CoulombCount;
+        }
+        if (storage.battery.sohValid) battery.sohPercent = storage.battery.sohPercent;
+        battery.countingValid = powerValid && storage.battery.countingValid;
+        if (battery.countingValid) battery.dischargedMah = storage.battery.dischargedMah;
 
         TelemetryRecord record = {};
         record.uptimeMilliseconds = snapshot.uptimeMilliseconds;
         record.tiltDegrees = snapshot.rollValid ? snapshot.tiltDegrees : std::numeric_limits<float>::quiet_NaN();
         record.crashDetected = snapshot.crashEvent;
         record.throttlePercent = static_cast<uint32_t>(snapshot.filteredThrottlePercent + 0.5F);
-        // EEPROM preserves NaN as an unknown measurement without changing its layout.
+        // Live telemetry uses NaN; the journal encodes explicit unknown sentinels.
         record.busVoltageVolts = powerValid ? powerReading.busVoltageVolts : std::numeric_limits<float>::quiet_NaN();
         record.currentMilliamps = powerValid ? powerReading.currentMilliamps : std::numeric_limits<float>::quiet_NaN();
         record.gps = gpsFix;
+
+        const uint32_t observedMs=static_cast<uint32_t>(xTaskGetTickCount()*portTICK_PERIOD_MS);
+        if(gpsFix.valid) {
+            const uint32_t age=gpsTracker.fixAgeMs();
+            if(age!=UINT32_MAX) {lastPosition=gpsFix; lastPositionAt=observedMs-age; havePosition=true;}
+        }
+        JournalRecord journal;
+        journal.uptimeMs=snapshot.uptimeMilliseconds;
+        journal=journalControl(snapshot,journal);
+        // Timestamp the assembled observation; event records retain their control timestamp.
+        journal.uptimeMs=observedMs;
+        journal.utcSeconds=VehicleClock::now();
+        if(powerValid) {
+            journal.flags|=J_POWER; journal.voltage=record.busVoltageVolts; journal.currentMa=record.currentMilliamps;
+            journal.sourceAgeMs=static_cast<uint16_t>(std::min<uint32_t>(
+                (xTaskGetTickCount()-storage.sampledAt)*portTICK_PERIOD_MS,UINT16_MAX-1U));
+        }
+        if(havePosition) {
+            journal.flags|=J_POSITION; journal.latitude=lastPosition.latitudeDegrees; journal.longitude=lastPosition.longitudeDegrees;
+            journal.gpsAgeMs=observedMs-lastPositionAt;
+            journal.satellites=static_cast<uint8_t>(std::min<uint32_t>(lastPosition.satellitesInView,255U));
+            if(gpsFix.valid && journal.gpsAgeMs<5000) {journal.flags|=J_GPS; journal.speedMps=gpsFix.speedMetersPerSecond;}
+        }
+        const bool journalLightFresh=lightQueue && (xTaskGetTickCount()-light.sampledAt)<=pdMS_TO_TICKS(500);
+        if(journalLightFresh && light.outputValid) journal.flags|=J_LIGHT;
+        if(journalLightFresh && light.faultBlink) journal.flags|=J_BLINK;
+        journal.lux=journalLightFresh && ambientLux>=0 ? ambientLux : NAN;
+        journal.lightDuty=static_cast<uint8_t>(lightDuty);
+        if(!firstFixQueued && (journal.flags&J_GPS)) {
+            JournalRecord event=journal; event.kind=JournalKind::FirstFix;
+            firstFixQueued=queueJournalEvent(event);
+        }
 
         // The crash bit remains latched in every control snapshot until reset.
         if (snapshot.crashEvent && !crashQueued && crashQueue != nullptr) {
             crashQueued = xQueueSend(crashQueue, &gpsFix, 0) == pdPASS;
         }
         const bool eepromWriteOk = storageFresh && storage.writeOk;
-        if (storageQueue != nullptr) xQueueOverwrite(storageQueue, &record);
+        if (storageQueue != nullptr) xQueueOverwrite(storageQueue, &journal);
         if (networkQueue != nullptr) {
             LightingTelemetry lighting = {};
             const bool lightFresh = lightQueue != nullptr &&
@@ -289,9 +485,7 @@ void telemetryTask(void *)
             lighting.rollDegrees = snapshot.rollDegrees;
             lighting.servoDegrees = snapshot.servoDegrees;
             lighting.servoTargetDegrees = snapshot.servoTargetDegrees;
-            const NetworkSnapshot frame = {
-                snapshot, record, gpsDiagnostics, powerValid, batterySocPercent, batterySohPercent,
-                eepromWriteOk, lighting};
+            const NetworkSnapshot frame = {snapshot, record, gpsDiagnostics, powerValid, eepromWriteOk, lighting, battery};
             xQueueOverwrite(networkQueue, &frame);
         }
 
@@ -311,13 +505,13 @@ void telemetryTask(void *)
                  static_cast<double>(snapshot.dutyPermille / 10.0F),
                  snapshot.relayOn ? "ON" : "OFF");
         if (crashDetectorReadyForTelemetry && snapshot.rollValid && snapshot.state != ControlState::Fault) {
-            ESP_LOGI(TAG, "MPU6050 OK | tilt=%.1f deg", static_cast<double>(record.tiltDegrees));
+            ESP_LOGI(TAG, "MPU6050 OK | tilt=%.0f deg", static_cast<double>(record.tiltDegrees));
         } else {
             ESP_LOGI(TAG, "MPU6050 %s", !crashDetectorReadyForTelemetry ? "MISSING" :
                      snapshot.state == ControlState::Fault ? "PAUSED_FAULT" : "RECOVERING");
         }
         if (std::isfinite(ambientLux) && ambientLux >= 0.0F) {
-            ESP_LOGI(TAG, "BH1750  OK | lux=%.1f", static_cast<double>(ambientLux));
+            ESP_LOGI(TAG, "BH1750  OK | lux=%.0f", static_cast<double>(ambientLux));
         } else {
             ESP_LOGI(TAG, "BH1750  UNAVAILABLE");
         }
@@ -327,29 +521,35 @@ void telemetryTask(void *)
                  static_cast<unsigned long>(lightDuty));
         ESP_LOGI(TAG, "EEPROM  %s", eepromStatus);
         if (powerValid) {
-            if (powerReading.stateOfHealthPercent >= 0.0F) {
-                ESP_LOGI(TAG,
-                         "INA219  OK | %.2f V | %.0f mA | SOC estimate=%.0f%% | SOH=%.1f%%",
-                         static_cast<double>(record.busVoltageVolts),
-                         static_cast<double>(record.currentMilliamps),
-                         static_cast<double>(powerReading.stateOfChargePercent),
-                         static_cast<double>(powerReading.stateOfHealthPercent));
-            } else {
-                ESP_LOGI(TAG,
-                         "INA219  OK | %.2f V | %.0f mA | SOC estimate=%.0f%% | SOH=UNKNOWN",
-                         static_cast<double>(record.busVoltageVolts),
-                         static_cast<double>(record.currentMilliamps),
-                         static_cast<double>(powerReading.stateOfChargePercent));
-            }
+            ESP_LOGI(TAG, "INA219  OK | %.2f V | %.0f mA",
+                     static_cast<double>(record.busVoltageVolts),
+                     static_cast<double>(record.currentMilliamps));
         } else if (powerMonitorReadyForTelemetry) {
             ESP_LOGW(TAG, "INA219  DATA_UNAVAILABLE | read failed, pending or stale");
         } else {
             ESP_LOGI(TAG, "INA219  MISSING");
         }
 
-        ESP_LOGI(TAG, "SERVO   %s | command=%.1f deg",
+        char socText[16] = "--";
+        char sohText[16] = "--";
+        if (battery.socPercent >= 0.0F)
+            std::snprintf(socText, sizeof(socText), "%.1f%%", static_cast<double>(battery.socPercent));
+        if (battery.sohPercent >= 0.0F)
+            std::snprintf(sohText, sizeof(sohText), "%.1f%%", static_cast<double>(battery.sohPercent));
+        ESP_LOGI(TAG, "BATTERY SOC=%s (%s) | SOH=%s", socText,
+                 battery.socPercent < 0.0F ? "UNAVAILABLE" :
+                 battery.coulombCounting ? "COULOMB_EST" : "VOLTAGE_EST", sohText);
+
+        ESP_LOGI(TAG, "SERVO %s | roll=%.0f | cmd=%.0f deg",
                  !snapshot.servoReady ? "UNAVAILABLE" : snapshot.servoTracking ? "TRACKING" : "CENTERING",
+                 static_cast<double>(snapshot.rollValid ? snapshot.rollDegrees :
+                     std::numeric_limits<float>::quiet_NaN()),
                  static_cast<double>(snapshot.servoDegrees));
+        ESP_LOGD(TAG, "SERVO roll_valid=%s | target=%.0f deg | pulse_cmd=%.1f us",
+                 snapshot.rollValid ? "YES" : "NO",
+                 static_cast<double>(snapshot.servoTargetDegrees),
+                 static_cast<double>(DEMO_SERVO_MIN_PULSE_US + snapshot.servoDegrees / 180.0F *
+                     (DEMO_SERVO_MAX_PULSE_US - DEMO_SERVO_MIN_PULSE_US)));
 
         ESP_LOGD(TAG, "GPS UART status=%s | RX=%lu B | NMEA_OK=%lu | rejected=%lu | rx_age=%ld ms | nmea_age=%ld ms",
                  gpsStatusName(gpsDiagnostics.status),
@@ -459,15 +659,9 @@ void controlTask(void *)
     if (!dataLoggerReady) {
         ESP_LOGW(TAG, "AT24C256 unavailable: %s", esp_err_to_name(err));
     } else {
-        TelemetryRecord lastSaved = {};
-        if (dataLogger.readLatest(&lastSaved) == ESP_OK) {
-            ESP_LOGI(TAG, "[EEPROM Restored] Uptime: %lu ms | Tilt: %.1f deg | GPS: %s (Sat=%lu)",
-                     static_cast<unsigned long>(lastSaved.uptimeMilliseconds),
-                     static_cast<double>(lastSaved.tiltDegrees),
-                     lastSaved.gps.valid ? "VALID" : "NO-FIX",
-                     static_cast<unsigned long>(lastSaved.gps.satellitesInView));
-            ESP_LOGI(TAG, "[EEPROM Restored] crash_latched=%s", lastSaved.crashDetected ? "YES" : "NO");
-        }
+        ESP_LOGI(TAG,"EEPROM restored | next session=%lu | last seq=%lu | pre=%s",
+                 static_cast<unsigned long>(dataLogger.session()),static_cast<unsigned long>(dataLogger.sequence()),
+                 dataLogger.frozen()?"FROZEN":"RECORDING");
     }
 
     crashDetectorReadyForTelemetry = crashDetectorReady;
@@ -479,7 +673,7 @@ void controlTask(void *)
     networkQueue = xQueueCreate(1, sizeof(NetworkSnapshot));
     crashQueue = xQueueCreate(1, sizeof(GpsFix));
     if (networkQueue == nullptr || crashQueue == nullptr ||
-        xTaskCreate(networkTask, "vehicle_network", 6144, nullptr, 2, nullptr) != pdPASS) {
+        xTaskCreate(networkTask, "vehicle_network", 8192, nullptr, 2, nullptr) != pdPASS) {
         ESP_LOGE(TAG, "Network task unavailable; local control/logging continue");
         if (networkQueue != nullptr) vQueueDelete(networkQueue);
         if (crashQueue != nullptr) vQueueDelete(crashQueue);
@@ -497,15 +691,20 @@ void controlTask(void *)
         }
     }
 
-    storageQueue = xQueueCreate(1, sizeof(TelemetryRecord));
+    storageQueue = xQueueCreate(1, sizeof(JournalRecord));
+    journalEventQueue = xQueueCreate(16, sizeof(JournalRecord));
     storageStatusQueue = xQueueCreate(1, sizeof(StorageSnapshot));
-    if (storageQueue == nullptr || storageStatusQueue == nullptr ||
-        xTaskCreate(storageTask, "vehicle_storage", 4096, nullptr, 2, nullptr) != pdPASS) {
+    if (storageQueue == nullptr || storageStatusQueue == nullptr || journalEventQueue == nullptr ||
+        xTaskCreate(storageTask, "vehicle_storage", 6144, nullptr, 2, nullptr) != pdPASS) {
         if (storageQueue != nullptr) vQueueDelete(storageQueue);
         if (storageStatusQueue != nullptr) vQueueDelete(storageStatusQueue);
+        if (journalEventQueue != nullptr) vQueueDelete(journalEventQueue);
+        journalEventQueue = nullptr;
         storageQueue = nullptr;
         storageStatusQueue = nullptr;
         ESP_LOGE(TAG, "Storage task unavailable; live telemetry continues without power readings/logging");
+    } else if(xTaskCreate(journalConsoleTask,"journal_console",3072,nullptr,1,nullptr)!=pdPASS) {
+        ESP_LOGW(TAG,"EEPROM console unavailable; recording continues");
     }
 
     telemetryQueue = xQueueCreate(1, sizeof(TelemetrySnapshot));
@@ -523,7 +722,7 @@ void controlTask(void *)
     TickType_t lastLog = lastWake;
     TickType_t lastServoUpdate = lastWake;
     bool crashEventLatched = false;
-    ControlState lastReportedState = state;
+    ControlState lastReportedState = ControlState::Locked;
 
     for (;;) {
         const TickType_t now = xTaskGetTickCount();
@@ -534,7 +733,8 @@ void controlTask(void *)
         err = (!crashDetectorReady || state == ControlState::Fault)
             ? ESP_ERR_INVALID_STATE :
             crashDetector.update(&tiltDegrees, &crashDetected);
-        bool rollValid = err == ESP_OK && crashDetector.isAvailable();
+        const bool tiltValid = err == ESP_OK && crashDetector.isAvailable();
+        bool rollValid = tiltValid;
         const float rollDegrees = rollValid ? crashDetector.rollDegrees() : 0.0F;
         if (crashDetectorReady && state != ControlState::Fault) {
             const auto health = mpuHealth.update(rollValid,
@@ -653,9 +853,9 @@ void controlTask(void *)
         // Live state every 200 ms, or immediately on a control-state transition.
         if (state != lastReportedState ||
             static_cast<TickType_t>(now - lastLog) >= pdMS_TO_TICKS(kTelemetryPeriodMs)) {
-            if (telemetryQueue != nullptr) {
+            {
                 TelemetrySnapshot snapshot = {};
-                snapshot.uptimeMilliseconds = static_cast<uint32_t>(now * portTICK_PERIOD_MS);
+                snapshot.uptimeMilliseconds = static_cast<uint32_t>(xTaskGetTickCount() * portTICK_PERIOD_MS);
                 snapshot.tiltDegrees = tiltDegrees;
                 snapshot.throttleRaw = raw;
                 snapshot.throttlePercent = throttle;
@@ -666,12 +866,23 @@ void controlTask(void *)
                 snapshot.crashEvent = crashEventLatched;
                 snapshot.rollDegrees = rollDegrees;
                 snapshot.rollValid = rollValid;
+                snapshot.tiltValid = tiltValid;
                 snapshot.servoDegrees = headlightServo.angleDegrees();
                 snapshot.servoTargetDegrees = headlightServo.targetDegrees();
                 snapshot.servoReady = headlightServo.isReady();
                 snapshot.servoTracking = headlightServo.tracking();
                 snapshot.faultReason = faultReason;
-                xQueueOverwrite(telemetryQueue, &snapshot);
+                if(telemetryQueue) xQueueOverwrite(telemetryQueue, &snapshot);
+                if(state!=lastReportedState) {
+                    JournalRecord context;
+                    if(storageQueue) xQueuePeek(storageQueue,&context,0);
+                    JournalRecord event=journalControl(snapshot,context);
+                    event.kind=state==ControlState::Running ? JournalKind::Start :
+                        state==ControlState::SensorWait ? JournalKind::MpuLost :
+                        state==ControlState::Fault ? (crashEventLatched ? JournalKind::Crash : JournalKind::Fault) :
+                        lastReportedState==ControlState::SensorWait ? JournalKind::Recovered : JournalKind::StateChange;
+                    queueJournalEvent(event);
+                }
             }
             lastLog = now;
             lastReportedState = state;
