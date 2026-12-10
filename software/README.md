@@ -181,7 +181,7 @@ Shared pin defaults and device settings are in
 ## Component hand-off
 
 Lamp roll stabilization uses absolute compensation: `target = 90 - roll`,
-clamped to 50..130 degrees. This gives nominal 1:1 compensation up to +/-40
+clamped to 20..160 degrees. This gives nominal 1:1 compensation up to +/-70
  degrees with direct drive, not full stabilization beyond the travel limit.
 The fixed mounting reference is `DEMO_SERVO_ROLL_ZERO_DEG`; startup does not
 learn a new zero. Center entry is at absolute filtered roll <=0.5 degrees,
@@ -300,7 +300,11 @@ Bus voltage uses 4 mV per bit after removing the three status/reserved bits;
 current calibration uses 0.04096/(Current_LSB * shunt), and power uses 20 *
 Current_LSB. Overflow, incomplete conversions and lost calibration invalidate
 the sample. INA219 has no INA226-style device ID register.
-The bus voltage is measured at IN- relative to GND. The chip's maximum bus
+The bus voltage is measured at IN- relative to GND. This project's series
+orientation is battery `+` -> INA219 `VIN-`, then INA219 `VIN+` -> vehicle/load
+input. Firmware reverses the signed current reading so discharge remains
+positive for battery estimation; the INA219 is still in series and must carry
+all pack current. The chip's maximum bus
 input is 26 V even when the configuration selects the 32 V register range.
 Keep VCC at 3.3 V for this ESP32 setup; do not connect battery voltage to VCC.
 See the [TI INA219 datasheet](https://www.ti.com/lit/ds/symlink/ina219.pdf).
@@ -395,8 +399,8 @@ checks. SNTP retries automatically and restarts after a new Wi-Fi IP event.
 This logging does not block vehicle control or invent missing timestamps.
 
 The JNL3 flight recorder stores 64-byte CRC-protected records with read-back
-verification: 315 periodic history slots (~5 min 15 s), 5 dedicated startup slots, 128 event slots, 63
-pre-incident slots (~63 s) and one persistent protection marker. The first MPU
+verification: 315 periodic history slots (~26 min 15 s at one sample per 5 s), 5 dedicated startup slots, 128 event slots, 63
+pre-incident slots (~5 min 15 s at one sample per 5 s) and one persistent protection marker. INA219 sampling and SOC integration remain at 1 Hz; periodic EEPROM samples are written every 5 s. The first MPU
 loss, crash or latched fault freezes PRE across resets until explicitly re-armed.
 BOOT records identify sessions/reset causes; FIRST_FIX records the first valid GPS
 position. Control transitions use a separate event queue. GPS retains last known
@@ -421,9 +425,9 @@ Verify EEPROM address pins, page size and I2C voltage before first use.
 
 Power the potentiometer from 3.3 V and GND; never connect its wiper to 5 V.
 The throttle is on GPIO33 / ADC1_CH5. Drive the JGA45-370 motor (12 V, marked 1364 rpm) through the
-LR7843 MOSFET module and the relay's appropriately rated contacts; drive the
-12 V headlight LED through a suitable current-limited driver and MOSFET module.
-Never connect motor or lamp current directly to ESP32 pins. Check relay active
+LR7843 MOSFET module and the relay's appropriately rated contacts; the current bench prototype connects a 3.3 V / 3 W headlight LED directly to `P1` (`GPIO25`), while a
+12 V headlight LED still requires a suitable current-limited driver and MOSFET module.
+Never connect motor or high-current loads directly to ESP32 pins. Check relay active
 polarity and update `DEMO_RELAY_ACTIVE_LEVEL` if necessary.
 
 Use the 3S pack's BMS and a charger intended for 3S Li-ion packs (12.6 V
@@ -440,7 +444,7 @@ Use a positional MG90S, not a continuous-rotation servo. The implementation live
 in `components/headlight_controller/AdaptiveServo.cpp`; the control task updates
 it from the same MPU6050 sample used for crash detection. It uses independent
 LEDC timer 2/channel 2 at 50 Hz and 16-bit resolution, leaving motor and lamp
-PWM timers unchanged. The pulse mapping matches the successful `mg90s_bench` test; the expanded 50..130 command range requires checking mechanical clearance and calibrating actual shaft angles.
+PWM timers unchanged. The pulse mapping matches the successful `mg90s_bench` test; the 20..160 command range requires checking mechanical clearance and calibrating actual shaft angles.
 
 | MG90S lead (verify markings on your servo) | Connection |
 | --- | --- |
@@ -456,8 +460,8 @@ suspected damaged I2C modules disconnected during initial servo tests.
 
 Defaults in `BoardConfig.h`:
 
-- Center command 90 degrees; range 50..130 degrees. Mapping uses 500..2500 us
-  for nominal 0..180 degrees (relative -90..+90, center 0), giving an operating pulse range of approximately 1056..1944 us around
+- Center command 90 degrees; range 20..160 degrees. Mapping uses 500..2500 us
+  for nominal 0..180 degrees (relative -90..+90, center 0), giving an operating pulse range of approximately 722..2278 us around
   1500 us. Actual angle depends on the servo; calibrate without forcing stops.
 - Gain 1, direction -1, zero offset 0 degrees; center entry at 0.5 degrees,
   exit at 1 degree, 40 ms servo filter, maximum command rate 50 degrees/second.

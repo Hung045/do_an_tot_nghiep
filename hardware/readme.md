@@ -35,16 +35,17 @@ MPU6050 dùng I2C0, địa chỉ 0x68. BH1750, INA219 và EEPROM dùng I2C1; đ�
 ## Hoạt động chính
 
 - Motor nhận PWM theo biến trở; relay đóng/ngắt tải qua tầng C1815. Mức GPIO26 HIGH ra lệnh relay ON.
-- Đèn tự bật dưới 30 lux, tắt trên 60 lux; GPIO25 điều khiển tầng công suất/driver, không cấp trực tiếp dòng cho LED 1 W.
-- Servo bù nghiêng ngang theo tỷ lệ lệnh 1:1, tâm 90°, giới hạn lệnh 20–160°. Khi xe thẳng, mục tiêu trở về 90°. Góc cơ khí thực tế cần kiểm tra sau lắp.
+- Đèn pha trên sa bàn dùng LED 3,3 V / 3 W đấu trực tiếp qua cọc `P1` tới `GPIO25` (nếu dùng đèn 12 V/công suất lớn hơn phải qua tầng công suất/MOSFET riêng).
+- Servo MG90S bù nghiêng ngang theo tỷ lệ lệnh 1:1, tâm 90°, giới hạn lệnh 20–160°. Khi xe thẳng, mục tiêu trở về 90°. Góc cơ khí thực tế cần kiểm tra sau lắp.
+- Module GPS GY-NEO6MV2 cấp nguồn `3V3`.
 - Nghiêng từ 60° liên tục 200 ms làm hệ thống khóa motor theo logic firmware.
 
 ## Tiến độ phần cứng
 
-- Schematic và PCB đã được thiết kế; PCB được làm thủ công.
-- Đã thử tích hợp đọc MPU6050, BH1750, EEPROM, INA219 và điều khiển các đầu ra.
-- MG90S đã được thử bằng project riêng; GPS chưa xác nhận fix trong nhà.
-- Chưa ghi nhận kết quả ERC/DRC và biên bản kiểm tra điện sau khi làm PCB thủ công.
+- Schematic và PCB 1 mặt (không câu dây thủ công, 0 via) đã được thiết kế trên Altium Designer và gia công thủ công.
+- Đã thử tích hợp đọc MPU6050, BH1750, EEPROM, INA219 và điều khiển các đầu ra; đã ghi nhận GPS `FIX` ngoài trời và tốc độ `SPEED` trong log, nhưng chưa thử nghiệm thực tế đi đường trên xe thật.
+- MG90S đã được thử bằng project riêng và điều khiển trên sa bàn; bảng sai số hiệu chuẩn định lượng bằng thiết bị chuẩn (DMM, oscilloscope, lux kế) và dung lượng xả SOH chưa thực hiện xong.
+- Chưa ghi nhận kết quả ERC/DRC và biên bản kiểm tra điện chi tiết sau khi làm PCB thủ công.
 
 Trước khi cấp nguồn toàn mạch, kiểm tra chập nguồn, cực tính và thông mạch GND; đo các đường 5 V/3,3 V; xác nhận INA219 thực sự nằm trên đường dòng toàn mạch. Thử từng khối trước khi nối tải motor.
 

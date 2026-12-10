@@ -51,6 +51,7 @@ constexpr char TAG[] = "vehicle_system";
 constexpr uint32_t kControlPeriodMs = 20;
 constexpr uint32_t kTelemetryPeriodMs = 200;
 constexpr uint32_t kStoragePeriodMs = 1000;
+constexpr uint32_t kEepromSamplePeriodMs = 5000;
 constexpr uint32_t kMonitorPeriodMs = 1000;
 constexpr uint32_t kZeroThrottle = 2;
 constexpr uint32_t kStartThrottle = 5;
@@ -337,6 +338,7 @@ void storageTask(void *)
     pending.resetReason=static_cast<uint8_t>(esp_reset_reason());
     bool hasPending=true, eventHealthy=true, writeHealthy=false;
     TickType_t lastPower=xTaskGetTickCount()-pdMS_TO_TICKS(kStoragePeriodMs);
+    TickType_t lastEepromSample=xTaskGetTickCount()-pdMS_TO_TICKS(kEepromSamplePeriodMs);
     TickType_t lastEventTry=lastPower;
     TickType_t lastBatterySave=lastPower;
     bool batteryDirty=false, lastTestFailed=false, batteryAwaitSample=false;
@@ -379,12 +381,18 @@ void storageTask(void *)
             if(batteryEstimator.capacityTestFailed() && !lastTestFailed)
                 ESP_LOGW(TAG,"BATTERY capacity test INVALID: missing data, long gap or charging; repeat from full; old SOH retained");
             lastTestFailed=batteryEstimator.capacityTestFailed();
-            // Use the coherent telemetry context as captured, not later sensor data
-            // relabelled with an earlier event/control timestamp.
-            // Drain critical events before adding a later periodic sample to PRE.
-            const bool eventsWaiting=hasPending || (journalEventQueue && uxQueueMessagesWaiting(journalEventQueue)>0);
-            if(haveRecord && dataLoggerReadyForTelemetry && eventHealthy && !eventsWaiting)
-                writeHealthy=dataLogger.appendSample(record)==ESP_OK;
+            // Keep INA219/SOC integration at 1 Hz, but write periodic EEPROM
+            // samples every 5 s to extend retention without slowing battery estimation.
+            if(static_cast<TickType_t>(now-lastEepromSample)>=pdMS_TO_TICKS(kEepromSamplePeriodMs)) {
+                lastEepromSample=now;
+                // Use the coherent telemetry context as captured, not later sensor data
+                // relabelled with an earlier event/control timestamp. Drain critical
+                // events before adding a later periodic sample to PRE.
+                const bool eventsWaiting=hasPending ||
+                    (journalEventQueue && uxQueueMessagesWaiting(journalEventQueue)>0);
+                if(haveRecord && dataLoggerReadyForTelemetry && eventHealthy && !eventsWaiting)
+                    writeHealthy=dataLogger.appendSample(record)==ESP_OK;
+            }
             status.writeOk=writeHealthy;
             xQueueOverwrite(storageStatusQueue, &status);
         }
@@ -657,6 +665,11 @@ void telemetryTask(void *)
         } else {
             MONITOR_LOGI("GPS     %s | sat=%lu", gpsStatusName(gpsDiagnostics.status),
                      static_cast<unsigned long>(record.gps.satellitesInView));
+        }
+        if (record.gps.valid && std::isfinite(record.gps.speedMetersPerSecond)) {
+            MONITOR_LOGI("SPEED   %.1f km/h | GPS", static_cast<double>(record.gps.speedMetersPerSecond * 3.6F));
+        } else {
+            MONITOR_LOGI("SPEED   -- | GPS no fix");
         }
 
         std::printf("\n");

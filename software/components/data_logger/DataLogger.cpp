@@ -17,7 +17,7 @@ constexpr uint16_t kDataStartAddress = 0;
 constexpr uint16_t kRecordSize = 64;
 constexpr uint32_t kRecordCapacity =
     DEMO_AT24C256_CAPACITY_BYTES / kRecordSize;
-constexpr uint32_t kWriteCycleDelayMs = 6;
+constexpr uint32_t kWriteCycleDelayMs = 12;
 
 void putU32(uint8_t *data, uint32_t value)
 {
@@ -287,13 +287,14 @@ esp_err_t DataLogger::writeBytes(
         transaction[1] = static_cast<uint8_t>(address & 0xFFU);
         std::memcpy(transaction + 2, data, chunkLength);
 
+        esp_err_t err = ESP_OK;
         {
             BoardI2c::LockGuard lock(kI2cPort, pdMS_TO_TICKS(250));
             if (!lock.isLocked()) {
                 return ESP_ERR_TIMEOUT;
             }
 
-            esp_err_t err = BoardI2c::write(
+            err = BoardI2c::write(
                 kI2cPort,
                 DEMO_AT24C256_ADDRESS,
                 transaction,
@@ -303,8 +304,8 @@ esp_err_t DataLogger::writeBytes(
                 return err;
             }
         }
-        // The EEPROM is busy internally, but BH1750/INA219 can use I2C1.
-        // Add a tick to avoid truncation/phase shortening the required delay.
+        // Allow a margin beyond the 24LC256's maximum page-write cycle (5 ms).
+        // A fixed delay avoids probe transactions on the shared sensor bus.
         vTaskDelay(pdMS_TO_TICKS(kWriteCycleDelayMs) + 1);
 
         address = static_cast<uint16_t>(address + chunkLength);

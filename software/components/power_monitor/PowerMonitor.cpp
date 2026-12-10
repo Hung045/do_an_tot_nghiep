@@ -178,7 +178,9 @@ esp_err_t PowerMonitor::read(PowerReading *reading)
         return err;
     }
 
-    const int16_t signedCurrent = static_cast<int16_t>(currentRaw);
+    const int32_t signedCurrent =
+        static_cast<int32_t>(static_cast<int16_t>(currentRaw)) *
+        DEMO_INA219_CURRENT_SIGN;
     const float rawCurrentMilliamps =
         static_cast<float>(signedCurrent) * currentLsbAmps_ * 1000.0F;
     // A zero-current sample must stop reporting a decaying old motor current.
@@ -196,8 +198,10 @@ esp_err_t PowerMonitor::read(PowerReading *reading)
     }
     reading->busVoltageVolts = static_cast<float>(busRaw >> 3) * 0.004F;
     reading->currentMilliamps = filteredCurrentMilliamps_;
+    // INA219's power register is unsigned; derive signed power from the
+    // direction-normalized current so discharge/charge signs stay consistent.
     reading->powerMilliwatts =
-        static_cast<float>(powerRaw) * currentLsbAmps_ * 20.0F * 1000.0F;
+        rawCurrentMilliamps * reading->busVoltageVolts;
     reading->rawCurrentMilliamps = rawCurrentMilliamps;
     return ESP_OK;
 }

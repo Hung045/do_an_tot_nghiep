@@ -13,7 +13,7 @@
 | GPS | Đọc vị trí, hiển thị bản đồ; phân biệt không có UART, chưa có fix và dữ liệu cũ |
 | INA219 | Đo điện áp và dòng toàn mạch/pin qua shunt R100 (100 mΩ), cấu hình PACK; chưa ngắt quá dòng |
 | SOC/SOH | Pin 18650 3S, nhãn 10800 mAh, mốc hiển thị 9,6–12,6 V: SOC điện áp có lọc hoặc tích phân dòng khi INA219 đo toàn mạch và xác nhận mốc; SOH từ dung lượng nhập/chu kỳ đo đầy–cạn có xác nhận; NVS lưu dung lượng và checkpoint SOC |
-| EEPROM | 64 byte/bản, UTC từ NTP/GPS: 315 mẫu định kỳ, 5 phiên khởi động riêng (giờ đồng bộ đầu tiên và vị trí GPS đầu tiên, bổ sung độc lập), 128 sự kiện, 63 mẫu trước sự cố và 1 marker; đọc được JNL2 cũ; CRC + đọc lại sau ghi; PRE đóng băng qua reset đến khi gõ `eeprom arm` |
+| EEPROM | 64 byte/bản, UTC từ NTP/GPS: 315 mẫu định kỳ (ghi mỗi 5 giây, khoảng 26 phút 15 giây), 5 phiên khởi động riêng (giờ đồng bộ đầu tiên và vị trí GPS đầu tiên, bổ sung độc lập), 128 sự kiện, 63 mẫu trước sự cố (khoảng 5 phút 15 giây) và 1 marker; INA219/SOC vẫn cập nhật mỗi giây; đọc được JNL2 cũ; CRC + đọc lại sau ghi; PRE đóng băng qua reset đến khi gõ `eeprom arm` |
 | MQTT/web | Theo dõi trạng thái và cảnh báo; web không điều khiển xe; mất mạng không chặn task điều khiển |
 
 Trạng thái xe: `LOCKED → READY → RELAY_WAIT → RUNNING`.
@@ -104,8 +104,8 @@ Xem `docs/battery_calibration.md`. Các giá trị này không thay thế BMS.
 
 ## 5. Phân công và cập nhật
 
-- Thành viên 1: tích hợp main, động cơ, đèn/servo, MQTT/web. Phụ trách INA219 cần nhóm xác nhận.
-- Thành viên 2: MPU, GPS, EEPROM.
+- Thành viên 1 (Nguyễn Đình Hùng): nguồn/công suất, schematic/PCB, `MotorController`, `PowerMonitor`/`BatteryEstimator` (INA219).
+- Thành viên 2 (Trần Anh Học): kiến trúc ESP-IDF/FreeRTOS, `BoardConfig`, `CrashDetector` (MPU6050), `HeadlightController`/`AdaptiveServo`, `GpsTracker`, `DataLogger` (EEPROM), `TelemetryLink`, công cụ xuất log (`export_eeprom.py`, `eeprom_to_excel.py`).
 - Đổi hành vi, GPIO hoặc dữ liệu chung: thống nhất → ghi đề xuất trong SPEC → sửa code → kiểm thử → cập nhật kết quả.
 - Sửa bug để đúng SPEC: sửa code và kiểm thử, không cần đổi yêu cầu.
 - Không ghi “đã kiểm thử” chỉ vì build thành công. Commit code và tài liệu liên quan cùng nhau.

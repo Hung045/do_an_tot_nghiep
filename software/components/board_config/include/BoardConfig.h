@@ -61,6 +61,9 @@
 // Measurement scaling only: this does not limit motor current.
 #define DEMO_INA219_SHUNT_MICRO_OHMS 100000
 #define DEMO_INA219_MAX_CURRENT_MILLIAMPS 3200
+// Wiring: battery + -> VIN-, VIN+ -> vehicle/load. Reverse the INA219's
+// signed shunt-current reading so discharge remains positive in firmware.
+#define DEMO_INA219_CURRENT_SIGN     -1
 // Exponential moving-average weight for current Monitor/MQTT values.
 // 35 means a new sample contributes 35%; a zero-current sample resets at once.
 #define DEMO_INA219_CURRENT_FILTER_PERCENT 35
@@ -86,7 +89,7 @@
 // Runtime checkpoints and measured capacity use NVS, separate from EEPROM logs.
 #define DEMO_BATTERY_INITIAL_SOC_PERCENT -1.0F
 #define DEMO_BATTERY_CURRENT_OFFSET_MA   0.0F
-// +1 when INA219 positive current means discharge; -1 for reversed sensing.
+// PowerMonitor normalizes the configured INA219 wiring so discharge is positive.
 #define DEMO_BATTERY_DISCHARGE_SIGN      1
 #define DEMO_BATTERY_MAX_SAMPLE_GAP_MS   2500U
 
