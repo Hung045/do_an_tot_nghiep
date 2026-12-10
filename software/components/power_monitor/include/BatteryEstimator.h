@@ -14,6 +14,7 @@ struct BatteryConfig {
     int dischargeSign = 1;
     bool measuresWholePack = false;
     uint32_t maxGapMs = 2500;
+    uint32_t voltageFilterMs = 0; // Optional smoothing, not an OCV correction.
 };
 
 enum class BatterySocMethod { Unavailable, VoltageEstimate, CoulombCount };
@@ -33,10 +34,19 @@ public:
     explicit BatteryEstimator(BatteryConfig config);
 
     // Call on every scheduled observation, including failed reads. Positive
-    // corrected current means discharge. A lost observation permanently ends
-    // coulomb counting for this instance; later samples use voltage estimation.
+    // corrected current means discharge. A lost observation ends continuous
+    // counting until setSoc confirms a new reference; later samples use voltage.
     BatteryEstimate update(float voltage, float rawCurrentMa, bool sampleValid,
                            uint32_t nowMs);
+    bool setSoc(float percent);
+    bool setMeasuredCapacity(float mah);
+    bool beginCapacityTest(); // Operator confirms a fully charged pack.
+    bool finishCapacityTest(); // Operator confirms the usable empty endpoint.
+    void cancelCapacityTest();
+    bool capacityTestActive() const { return testing_; }
+    bool capacityTestFailed() const { return testFailed_; }
+    float testDischargedMah() const { return static_cast<float>(dischargedMah_); }
+    float measuredCapacityMah() const { return config_.measuredCapacityMah; }
 
 private:
     BatteryConfig config_;
@@ -51,4 +61,9 @@ private:
     double socPercent_ = 0.0;
     double dischargedMah_ = 0.0;
     float sohPercent_ = -1.0F;
+    bool testing_ = false, testFailed_ = false;
+    uint32_t testDurationMs_ = 0;
+    bool voltageFilterReady_ = false;
+    float filteredVoltage_ = 0;
+    uint32_t voltageAt_ = 0;
 };

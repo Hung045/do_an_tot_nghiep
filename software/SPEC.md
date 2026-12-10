@@ -9,11 +9,11 @@
 | MPU lỗi | Dừng ngay; cần 3 mẫu tốt trải trên ≥40 ms trong hạn 200 ms để phục hồi; yêu cầu ga về 0 trước khi chạy lại |
 | Khóa lỗi | Lỗi MPU kéo dài, thiếu MPU bắt buộc, lỗi ADC/đầu ra hoặc ngã → `FAULT_LOCKED`; sửa nguyên nhân rồi reset |
 | Đèn | Dưới 30 lux bật, trên 60 lux tắt, ở giữa giữ trạng thái; mất BH1750 thì bật dự phòng; khóa lỗi thì nhấp nháy |
-| Servo | Bù ngang tuyệt đối 1:1 theo roll kết hợp gyro + gia tốc kế: mục tiêu 90° − roll; tâm 90°, giới hạn 50–130° (bù danh định tối đa ±40°); về tâm khi roll sau lọc ≤0,5°, rời tâm khi ≥1° (trị tuyệt đối); giữ mục tiêu nếu thay đổi <0,25°; mất dữ liệu/khóa lỗi thì về tâm |
+| Servo | Bù ngang tuyệt đối 1:1 theo roll kết hợp gyro + gia tốc kế: mục tiêu 90° − roll; tâm 90°, giới hạn 20–160° (bù danh định tối đa ±70°); về tâm khi roll sau lọc ≤0,5°, rời tâm khi ≥1° (trị tuyệt đối); giữ mục tiêu nếu thay đổi <0,25°; mất dữ liệu/khóa lỗi thì về tâm |
 | GPS | Đọc vị trí, hiển thị bản đồ; phân biệt không có UART, chưa có fix và dữ liệu cũ |
-| INA219 | Đo điện áp/dòng với shunt R100; hiện chỉ đo nhánh motor, chưa ngắt quá dòng |
-| SOC/SOH | Pin 18650 3S, nhãn 10000 mAh: SOC ước lượng thô theo điện áp 9,6–12,6 V; SOH chỉ tính khi nhập dung lượng thực đo, hiện chưa xác định; không đếm dòng nhánh motor thành dung lượng toàn pin |
-| EEPROM | 64 byte/bản, UTC từ NTP/GPS: 315 mẫu định kỳ, 5 phiên khởi động riêng (vị trí và giờ GPS hợp lệ đầu tiên), 128 sự kiện, 63 mẫu trước sự cố và 1 marker; đọc được JNL2 cũ; CRC + đọc lại sau ghi; PRE đóng băng qua reset đến khi gõ `eeprom arm` |
+| INA219 | Đo điện áp và dòng toàn mạch/pin qua shunt R100 (100 mΩ), cấu hình PACK; chưa ngắt quá dòng |
+| SOC/SOH | Pin 18650 3S, nhãn 10800 mAh, mốc hiển thị 9,6–12,6 V: SOC điện áp có lọc hoặc tích phân dòng khi INA219 đo toàn mạch và xác nhận mốc; SOH từ dung lượng nhập/chu kỳ đo đầy–cạn có xác nhận; NVS lưu dung lượng và checkpoint SOC |
+| EEPROM | 64 byte/bản, UTC từ NTP/GPS: 315 mẫu định kỳ (ghi mỗi 5 giây, khoảng 26 phút 15 giây), 5 phiên khởi động riêng (giờ đồng bộ đầu tiên và vị trí GPS đầu tiên, bổ sung độc lập), 128 sự kiện, 63 mẫu trước sự cố (khoảng 5 phút 15 giây) và 1 marker; INA219/SOC vẫn cập nhật mỗi giây; đọc được JNL2 cũ; CRC + đọc lại sau ghi; PRE đóng băng qua reset đến khi gõ `eeprom arm` |
 | MQTT/web | Theo dõi trạng thái và cảnh báo; web không điều khiển xe; mất mạng không chặn task điều khiển |
 
 Trạng thái xe: `LOCKED → READY → RELAY_WAIT → RUNNING`.
@@ -83,11 +83,15 @@ INA219 gây lỗi bus và EEPROM báo MISSING trong các lần thử gần đây
 Chưa có phản hồi relay/servo, đo RPM, bảo vệ quá dòng hoặc OTA.
 SOC/SOH đã có phần mềm hiển thị nhưng chưa hiệu chuẩn/nghiệm thu trên pin thực:
 SOC hiện là thang điện áp tuyến tính, không phải đường cong xả của cell.
-SOH theo dung lượng = dung lượng thực đo / 10000 mAh × 100%, giới hạn 0–100%; chưa có số đo nên để trống.
+SOH theo dung lượng = dung lượng thực đo / 10800 mAh × 100%, giới hạn 0–100%; chưa có số đo nên để trống.
 Chỉ bật tích phân dòng khi đo được toàn bộ dòng pin và biết SOC ban đầu;
-hiện tắt vì INA219 chỉ đo motor. Mất mẫu quá 2,5 giây hoặc đọc lỗi thì ngừng
+đã cấu hình PACK sau khi người dùng chuyển dây, chờ xác nhận mốc SOC. Mất mẫu quá 2,5 giây hoặc đọc lỗi thì ngừng
 tích phân trong phiên chạy đó; đọc lại được sẽ dùng ước lượng điện áp.
-Không lưu/khôi phục SOC từ EEPROM; các giá trị này không thay thế BMS.
+Checkpoint SOC và dung lượng đo lưu trong NVS, không chiếm EEPROM nhật ký.
+Sau reset chỉ khôi phục SOC khi người dùng xác nhận bằng `battery resume`;
+không tự suy đoán dòng trong thời gian tắt máy. `battery test_full/test_empty`
+đo dung lượng với điểm đầu/cuối do người dùng xác nhận; dữ liệu thiếu bị loại.
+Xem `docs/battery_calibration.md`. Các giá trị này không thay thế BMS.
 
 **Đề xuất, chưa coi là đã triển khai:**
 
@@ -100,8 +104,8 @@ Không lưu/khôi phục SOC từ EEPROM; các giá trị này không thay thế
 
 ## 5. Phân công và cập nhật
 
-- Thành viên 1: tích hợp main, động cơ, đèn/servo, MQTT/web. Phụ trách INA219 cần nhóm xác nhận.
-- Thành viên 2: MPU, GPS, EEPROM.
+- Thành viên 1 (Nguyễn Đình Hùng): nguồn/công suất, schematic/PCB, `MotorController`, `PowerMonitor`/`BatteryEstimator` (INA219).
+- Thành viên 2 (Trần Anh Học): kiến trúc ESP-IDF/FreeRTOS, `BoardConfig`, `CrashDetector` (MPU6050), `HeadlightController`/`AdaptiveServo`, `GpsTracker`, `DataLogger` (EEPROM), `TelemetryLink`, công cụ xuất log (`export_eeprom.py`, `eeprom_to_excel.py`).
 - Đổi hành vi, GPIO hoặc dữ liệu chung: thống nhất → ghi đề xuất trong SPEC → sửa code → kiểm thử → cập nhật kết quả.
 - Sửa bug để đúng SPEC: sửa code và kiểm thử, không cần đổi yêu cầu.
 - Không ghi “đã kiểm thử” chỉ vì build thành công. Commit code và tài liệu liên quan cùng nhau.

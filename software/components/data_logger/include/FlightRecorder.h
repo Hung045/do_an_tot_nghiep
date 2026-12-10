@@ -56,6 +56,9 @@ public:
     static void printCsv(uint16_t slot, const JournalRecord &record);
 
 private:
+    esp_err_t updateStartupTime(const JournalRecord &record);
+    JournalRecord startup_;
+    bool startupSaved_ = false;
     esp_err_t writeSlot(uint16_t slot, const JournalRecord &record);
     esp_err_t saveMarker();
     DataLogger io_;

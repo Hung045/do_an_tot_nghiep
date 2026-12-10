@@ -170,6 +170,7 @@ button, meter { font: inherit; }
   font-variant-numeric: tabular-nums;
   letter-spacing: -.045em;
 }
+.gps-satellites-reading #gps-summary { font-size: .78rem; }
 .metric-primary .metric-value { color: var(--teal); }
 .phase-value { font-size: 1.55rem; }
 .metric-footnote { display: block; margin-top: 8px; color: var(--muted); font-size: .68rem; }

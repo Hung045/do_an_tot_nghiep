@@ -107,6 +107,7 @@ esp_err_t FlightRecorder::initialize() {
     sampleNext_=eventNext_=historyNext_=0; sequence_=0; session_=1;
     frozen_=markerPending_=false; marker_=JournalRecord{};
     firstFixSaved_=false;
+    startupSaved_=false; startup_=JournalRecord{};
     uint32_t newest[3]={}; bool found[3]={}; bool any=false, haveIncident=false, haveMarker=false;
     JournalRecord lastIncident;
     for(uint16_t slot=0;slot<kSlots;++slot) {
@@ -151,6 +152,7 @@ esp_err_t FlightRecorder::appendSample(JournalRecord r) {
     if(r.throttle>100 || r.pwmPermille>1000) return ESP_ERR_INVALID_ARG;
     auto err=saveMarker(); if(err!=ESP_OK) return err;
     r.kind=JournalKind::Sample; r.sequence=sequence_+1; r.session=session_;
+    err=updateStartupTime(r); if(err!=ESP_OK) return err;
     err=writeSlot(sampleNext_,r); if(err!=ESP_OK) return err;
     sequence_=r.sequence; sampleNext_=(sampleNext_+1)%kSampleSlots;
     // Do not contaminate PRE with a fault-state sample if its FIFO event has
@@ -172,15 +174,24 @@ esp_err_t FlightRecorder::appendEvent(JournalRecord r) {
         return ESP_ERR_INVALID_ARG;
     auto err=saveMarker(); if(err!=ESP_OK) return err;
     r.sequence=sequence_+1; r.session=session_;
+    err=updateStartupTime(r); if(err!=ESP_OK) return err;
     if(r.kind==JournalKind::Boot || (r.kind==JournalKind::FirstFix && !firstFixSaved_)) {
         JournalRecord startup=r;
         if(r.kind==JournalKind::Boot) {
             startup=JournalRecord{};
             startup.kind=JournalKind::Boot; startup.session=session_; startup.sequence=r.sequence;
-            startup.resetReason=r.resetReason; // No position or time before first fix.
+            startup.resetReason=r.resetReason;
+            if(r.utcSeconds>=1704067200U && r.utcSeconds<4102444800U) {
+                startup.utcSeconds=r.utcSeconds; startup.uptimeMs=r.uptimeMs;
+            }
+        } else if(startupSaved_) {
+            // Keep the first known time, independently of when GPS gets a fix.
+            startup.utcSeconds=startup_.utcSeconds;
+            startup.resetReason=startup_.resetReason;
         }
         err=writeSlot(kStartupStart+(session_-1)%kStartupSlots,startup);
         if(err!=ESP_OK) return err;
+        startup_=startup; startupSaved_=true;
         if(r.kind==JournalKind::FirstFix) firstFixSaved_=true;
     }
     err=writeSlot(kEventStart+eventNext_,r); if(err!=ESP_OK) return err;
@@ -192,6 +203,15 @@ esp_err_t FlightRecorder::appendEvent(JournalRecord r) {
         (void)saveMarker();
     }
     return ESP_OK;
+}
+esp_err_t FlightRecorder::updateStartupTime(const JournalRecord &r) {
+    if(!startupSaved_ || startup_.utcSeconds!=0 ||
+       r.utcSeconds<1704067200U || r.utcSeconds>=4102444800U) return ESP_OK;
+    JournalRecord updated=startup_;
+    updated.utcSeconds=r.utcSeconds; updated.sequence=r.sequence;
+    const auto err=writeSlot(kStartupStart+(session_-1)%kStartupSlots,updated);
+    if(err==ESP_OK) startup_=updated;
+    return err;
 }
 esp_err_t FlightRecorder::armHistory() {
     if(!initialized_) return ESP_ERR_INVALID_STATE;

@@ -158,17 +158,9 @@ def compact_rows(rows):
     for row in rows:
         legacy = row.get("kind") == "LEGACY"
         notes = diagnostic_notes(row)
-        gps = row.get("gps_position_status", "NO_POSITION")
-        age = row.get("gps_age_s", "")
-        if age != "":
-            gps += f" | age={age:g}s"
         result.append({
             "time": row.get("time", ""),
             "session": row.get("session", ""),
-            "record": ("Khởi động" if row.get("kind") == "BOOT" else
-                       "Sự cố" if row.get("kind") in ("MPU_LOST", "CRASH", "FAULT") else
-                       "Phục hồi" if row.get("kind") == "RECOVERED" else
-                       "Đang hoạt động"),
             "state": STATE_LABELS.get(row.get("state_name"), "UNKNOWN"),
             "diagnostics": "; ".join(notes) if notes else "OK",
             "throttle": row.get("throttle_pct", ""),
@@ -179,17 +171,16 @@ def compact_rows(rows):
             "servo_cmd": rounded_integer(row.get("servo_cmd_deg")),
             "voltage_v": row.get("voltage_v", ""),
             "current_ma": row.get("current_ma", ""),
-            "speed_kmh(GPS)": scaled(row.get("speed_mps(GPS)"), 3.6),
+            "speed_kmh(GPS)": scaled(row.get("speed_mps"), 3.6),
             "light": row.get("light_pct", ""),
             "lux": rounded_integer(row.get("lux")),
-            "gps": gps,
             "gps_map_url": row.get("gps_map_url", ""),
         })
     return startup_rows(rows, result)
 
 
 def startup_rows(raw_rows, display_rows):
-    """Show durable startup snapshots, with time paired to the first GPS fix."""
+    """Show the first known session time independently of GPS availability."""
     if not display_rows:
         return []
     starts = {}
@@ -203,18 +194,17 @@ def startup_rows(raw_rows, display_rows):
     for session in sorted(starts, reverse=True)[:5]:
         row = starts[session]
         summary = dict.fromkeys(display_rows[0], "")
-        summary.update(session=session, record="Khởi động")
+        summary.update(session=session)
+        summary["time"] = row.get("time", "")
+        summary["diagnostics"] = "" if summary["time"] else "Chưa đồng bộ giờ"
         if row.get("kind") == "FIRST_FIX" and row.get("gps_map_url"):
             summary["gps_map_url"] = row["gps_map_url"]
-            summary["gps"] = "Vị trí GPS đầu tiên của phiên"
             summary["time"] = row.get("time", "")
             summary["diagnostics"] = "" if summary["time"] else "Chưa đồng bộ giờ"
-        else:
-            summary["gps"] = "Chưa có vị trí GPS đầu tiên"
         summaries.append(summary)
     while len(summaries) < 5:
         empty = dict.fromkeys(display_rows[0], "")
-        empty.update(record="Khởi động", diagnostics="Chưa có dữ liệu phiên khởi động")
+        empty.update(diagnostics="Chưa có dữ liệu phiên khởi động")
         summaries.append(empty)
     return summaries + [shown for raw, shown in zip(raw_rows, display_rows)
                         if raw.get("region") not in ("STARTUP", "MARKER")
