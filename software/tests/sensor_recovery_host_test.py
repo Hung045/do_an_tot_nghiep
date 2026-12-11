@@ -21,7 +21,7 @@ headers['BoardConfig.h'] = headers['BoardConfig.h'].replace('LockGuard(int,int)'
 headers['BoardConfig.h'] += '\n#define I2C_NUM_1 1\n#define GPIO_NUM_25 25\n#define GPIO_NUM_26 26\n'
 board = (ROOT / 'components/board_config/include/BoardConfig.h').read_text(encoding='utf-8')
 for line in board.splitlines():
-    if re.match(r'#define DEMO_(AUX_I2C_PORT|BH1750_ADDRESS|AT24C256_|HEADLIGHT_PWM_GPIO|PWM_)', line):
+    if re.match(r'#define DEMO_(AUX_I2C_PORT|BH1750_ADDRESS|AT24C512_|HEADLIGHT_PWM_GPIO|PWM_)', line):
         headers['BoardConfig.h'] += line + '\n'
 headers['esp_rom_crc.h'] = '''#pragma once
 #include <cstdint>
@@ -37,7 +37,7 @@ HARNESS = r'''
 #include <cstring>
 static uint32_t ticks=0, pwm=0;
 static bool lightFail=false, writeFail=false;
-static uint8_t memory[32768]={};
+static uint8_t memory[DEMO_AT24C512_CAPACITY_BYTES]={};
 uint32_t xTaskGetTickCount(){return ticks;}
 void vTaskDelay(uint32_t n){ticks+=n;}
 const char* esp_err_to_name(int){return "mock";}
