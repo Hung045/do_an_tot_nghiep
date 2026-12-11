@@ -16,8 +16,8 @@ constexpr uint32_t kRecordMagic = 0x314D4C54U;
 constexpr uint16_t kDataStartAddress = 0;
 constexpr uint16_t kRecordSize = 64;
 constexpr uint32_t kRecordCapacity =
-    DEMO_AT24C256_CAPACITY_BYTES / kRecordSize;
-constexpr uint32_t kWriteCycleDelayMs = 12;
+    DEMO_AT24C512_CAPACITY_BYTES / kRecordSize;
+constexpr uint32_t kWriteCycleDelayMs = 22;
 
 void putU32(uint8_t *data, uint32_t value)
 {
@@ -244,7 +244,7 @@ esp_err_t DataLogger::readLatest(TelemetryRecord *record)
 esp_err_t DataLogger::readBytes(uint16_t address, uint8_t *data, size_t length)
 {
     if (data == nullptr || length == 0U ||
-        (static_cast<size_t>(address) + length) > DEMO_AT24C256_CAPACITY_BYTES) {
+        (static_cast<size_t>(address) + length) > DEMO_AT24C512_CAPACITY_BYTES) {
         return ESP_ERR_INVALID_ARG;
     }
 
@@ -259,7 +259,7 @@ esp_err_t DataLogger::readBytes(uint16_t address, uint8_t *data, size_t length)
     };
     return BoardI2c::writeRead(
         kI2cPort,
-        DEMO_AT24C256_ADDRESS,
+        DEMO_AT24C512_ADDRESS,
         addressBytes,
         sizeof(addressBytes),
         data,
@@ -273,16 +273,16 @@ esp_err_t DataLogger::writeBytes(
     size_t length)
 {
     if (data == nullptr || length == 0U ||
-        (static_cast<size_t>(address) + length) > DEMO_AT24C256_CAPACITY_BYTES) {
+        (static_cast<size_t>(address) + length) > DEMO_AT24C512_CAPACITY_BYTES) {
         return ESP_ERR_INVALID_ARG;
     }
 
     while (length > 0U) {
-        const size_t pageOffset = address % DEMO_AT24C256_PAGE_SIZE_BYTES;
-        const size_t pageSpace = DEMO_AT24C256_PAGE_SIZE_BYTES - pageOffset;
+        const size_t pageOffset = address % DEMO_AT24C512_PAGE_SIZE_BYTES;
+        const size_t pageSpace = DEMO_AT24C512_PAGE_SIZE_BYTES - pageOffset;
         const size_t chunkLength = std::min(length, pageSpace);
 
-        uint8_t transaction[DEMO_AT24C256_PAGE_SIZE_BYTES + 2U] = {};
+        uint8_t transaction[DEMO_AT24C512_PAGE_SIZE_BYTES + 2U] = {};
         transaction[0] = static_cast<uint8_t>(address >> 8);
         transaction[1] = static_cast<uint8_t>(address & 0xFFU);
         std::memcpy(transaction + 2, data, chunkLength);
@@ -296,7 +296,7 @@ esp_err_t DataLogger::writeBytes(
 
             err = BoardI2c::write(
                 kI2cPort,
-                DEMO_AT24C256_ADDRESS,
+                DEMO_AT24C512_ADDRESS,
                 transaction,
                 chunkLength + 2U,
                 pdMS_TO_TICKS(200));
@@ -304,7 +304,7 @@ esp_err_t DataLogger::writeBytes(
                 return err;
             }
         }
-        // Allow a margin beyond the 24LC256's maximum page-write cycle (5 ms).
+        // Allow a margin beyond the AT24C512N's specified write-cycle time.
         // A fixed delay avoids probe transactions on the shared sensor bus.
         vTaskDelay(pdMS_TO_TICKS(kWriteCycleDelayMs) + 1);
 

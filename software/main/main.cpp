@@ -387,7 +387,7 @@ void storageTask(void *)
                 lastEepromSample=now;
                 // Use the coherent telemetry context as captured, not later sensor data
                 // relabelled with an earlier event/control timestamp. Drain critical
-                // events before adding a later periodic sample to PRE.
+                // events before adding a later periodic sample to the ring.
                 const bool eventsWaiting=hasPending ||
                     (journalEventQueue && uxQueueMessagesWaiting(journalEventQueue)>0);
                 if(haveRecord && dataLoggerReadyForTelemetry && eventHealthy && !eventsWaiting)
@@ -761,7 +761,7 @@ void controlTask(void *)
     err = dataLogger.initialize();
     const bool dataLoggerReady = (err == ESP_OK);
     if (!dataLoggerReady) {
-        ESP_LOGW(TAG, "AT24C256 unavailable: %s", esp_err_to_name(err));
+        ESP_LOGW(TAG, "AT24C512N unavailable: %s", esp_err_to_name(err));
     } else {
         ESP_LOGI(TAG,"EEPROM restored | next session=%lu | last seq=%lu | pre=%s",
                  static_cast<unsigned long>(dataLogger.session()),static_cast<unsigned long>(dataLogger.sequence()),

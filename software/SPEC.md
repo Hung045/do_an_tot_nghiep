@@ -13,7 +13,7 @@
 | GPS | Đọc vị trí, hiển thị bản đồ; phân biệt không có UART, chưa có fix và dữ liệu cũ |
 | INA219 | Đo điện áp và dòng toàn mạch/pin qua shunt R100 (100 mΩ), cấu hình PACK; chưa ngắt quá dòng |
 | SOC/SOH | Pin 18650 3S, nhãn 10800 mAh, mốc hiển thị 9,6–12,6 V: SOC điện áp có lọc hoặc tích phân dòng khi INA219 đo toàn mạch và xác nhận mốc; SOH từ dung lượng nhập/chu kỳ đo đầy–cạn có xác nhận; NVS lưu dung lượng và checkpoint SOC |
-| EEPROM | 64 byte/bản, UTC từ NTP/GPS: 315 mẫu định kỳ (ghi mỗi 5 giây, khoảng 26 phút 15 giây), 5 phiên khởi động riêng (giờ đồng bộ đầu tiên và vị trí GPS đầu tiên, bổ sung độc lập), 128 sự kiện, 63 mẫu trước sự cố (khoảng 5 phút 15 giây) và 1 marker; INA219/SOC vẫn cập nhật mỗi giây; đọc được JNL2 cũ; CRC + đọc lại sau ghi; PRE đóng băng qua reset đến khi gõ `eeprom arm` |
+| EEPROM AT24C512N | 64 KiB (1024 × 64 byte), địa chỉ I2C mặc định 0x50, trang ghi 128 byte, địa chỉ ô nhớ 16 bit; 890 mẫu định kỳ ghi mỗi 5 giây (khoảng 74 phút 10 giây), 5 phiên khởi động riêng, 128 sự kiện và 1 marker; mẫu chỉ ghi một lần; INA219/SOC vẫn cập nhật mỗi giây; đọc được bản ghi cũ; CRC + đọc lại sau ghi; vòng mẫu đóng băng qua reset khi có sự cố đến khi gõ `eeprom arm` |
 | MQTT/web | Theo dõi trạng thái và cảnh báo; web không điều khiển xe; mất mạng không chặn task điều khiển |
 
 Trạng thái xe: `LOCKED → READY → RELAY_WAIT → RUNNING`.
@@ -53,7 +53,7 @@ ga/PWM, nguồn, tilt/roll, lệnh servo/đèn và mã lỗi. Uptime không ph�
 JNL3 lưu thêm UTC theo giây khi đã đồng bộ NTP/GPS, Excel hiển thị UTC+7.
 Gõ `eeprom dump` + Enter trong Monitor để xem CSV; hướng dẫn đầy đủ tại
 [docs/eeprom_journal.md](docs/eeprom_journal.md). Vùng EVENT ghi vòng riêng;
-PRE giữ sự cố đầu tiên cho đến khi người dùng mở lại, không tự bảo vệ mọi sự cố sau đó.
+Vòng mẫu giữ dữ liệu gần sự cố đầu tiên cho đến khi người dùng mở lại, không tự bảo vệ mọi sự cố sau đó. Khi đã đóng băng, mẫu định kỳ dừng ghi; sự kiện vẫn tiếp tục được lưu.
 
 ## 3. Kiểm thử trước khi coi là hoàn thành
 
@@ -65,7 +65,7 @@ Các ô dưới đây **chưa xác nhận đạt toàn bộ trên phiên bản h
 - [ ] Thay đổi ánh sáng và nghiêng MPU: đèn/servo hoạt động đúng, không kẹt cơ khí.
 - [ ] GPS có fix, mất fix, mất UART: Monitor và web phân biệt đúng.
 - [ ] INA219 được đối chiếu với đồng hồ; EEPROM ghi và đọc lại đúng sau reset.
-- [ ] BOOT/FIRST_FIX/START/FAULT ghi đúng; dump sau reset còn PRE đóng băng; thử `eeprom arm` sau khi đã xuất dữ liệu.
+- [ ] BOOT/FIRST_FIX/START/FAULT ghi đúng; dump sau reset còn vòng mẫu đóng băng; thử `eeprom arm` sau khi đã xuất dữ liệu.
 - [ ] SOC trên Monitor/web ghi rõ ước lượng điện áp; SOH chưa đo hiện chưa xác định; mất số đo hoặc dữ liệu cũ thì SOC không còn hiển thị như dữ liệu mới.
 - [ ] Mất mạng/broker: điều khiển cục bộ tiếp tục, web báo cũ và cập nhật lại khi kết nối phục hồi.
 - [ ] Chạy cùng động cơ/servo: kiểm tra reset, timeout và độ trễ web; lưu log để đối chiếu.
