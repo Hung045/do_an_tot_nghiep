@@ -18,8 +18,8 @@
 // Center is 1500 us. Calibrate actual angles and mechanical clearance.
 #define DEMO_HEADLIGHT_SERVO_GPIO     GPIO_NUM_27
 #define DEMO_SERVO_CENTER_DEG         90.0F
-#define DEMO_SERVO_MIN_DEG            0.0F
-#define DEMO_SERVO_MAX_DEG            180.0F
+#define DEMO_SERVO_MIN_DEG            20.0F
+#define DEMO_SERVO_MAX_DEG            160.0F
 #define DEMO_SERVO_MIN_PULSE_US       500U
 #define DEMO_SERVO_MAX_PULSE_US       2500U
 #define DEMO_SERVO_GAIN               1.0F
@@ -55,19 +55,22 @@
 #define DEMO_BH1750_ADDRESS          0x23
 #define DEMO_MPU6050_ADDRESS         0x68
 #define DEMO_INA219_ADDRESS          0x40
-#define DEMO_AT24C256_ADDRESS        0x50
+#define DEMO_AT24C512_ADDRESS        0x50
 
 // R100 = 100 mOhm. 3.2 A produces 320 mV; INA219 PGA set to +/-320 mV.
 // Measurement scaling only: this does not limit motor current.
 #define DEMO_INA219_SHUNT_MICRO_OHMS 100000
 #define DEMO_INA219_MAX_CURRENT_MILLIAMPS 3200
+// Wiring: battery + -> VIN-, VIN+ -> vehicle/load. Reverse the INA219's
+// signed shunt-current reading so discharge remains positive in firmware.
+#define DEMO_INA219_CURRENT_SIGN     -1
 // Exponential moving-average weight for current Monitor/MQTT values.
 // 35 means a new sample contributes 35%; a zero-current sample resets at once.
 #define DEMO_INA219_CURRENT_FILTER_PERCENT 35
 
-#define DEMO_AT24C256_CAPACITY_BYTES     32768
-#define DEMO_AT24C256_PAGE_SIZE_BYTES    64
-#define DEMO_AT24C256_ADDRESS_BYTES      2
+#define DEMO_AT24C512_CAPACITY_BYTES     65536U
+#define DEMO_AT24C512_PAGE_SIZE_BYTES    128U
+#define DEMO_AT24C512_ADDRESS_BYTES      2U
 
 #define DEMO_BATTERY_SERIES_CELLS        3
 #define DEMO_BATTERY_EMPTY_MILLIVOLTS    9600
@@ -79,18 +82,19 @@
 // 1: positive current means battery discharge; -1 if shunt wiring produces the opposite sign.
 #define DEMO_INA219_DISCHARGE_SIGN       1
 
-// User's 18650 3S pack label: 10000 mAh. Series cells do not add Ah.
+// User's 18650 3S pack label: 10800 mAh. Series cells do not add Ah.
 // Voltage endpoints above are a rough display scale, NOT protection thresholds.
-#define DEMO_BATTERY_DESIGN_CAPACITY_MAH 10000.0F
-// Enter a measured full-discharge capacity here; 0 means SOH is unknown.
+#define DEMO_BATTERY_DESIGN_CAPACITY_MAH 10800.0F
+// Positive value overrides saved NVS calibration; 0 loads NVS if available.
 #define DEMO_BATTERY_MEASURED_CAPACITY_MAH 0.0F
-// Current installation measures only the motor branch: keep this at 0.
-#define DEMO_BATTERY_CURRENT_MEASURES_WHOLE_PACK 0
-// Optional whole-pack counter only. -1 disables SOC integration.
-// This is reapplied on EVERY reset; SOC is not persisted/restored from EEPROM.
+// User confirmed INA219 moved to the whole-pack current path.
+#define DEMO_BATTERY_CURRENT_MEASURES_WHOLE_PACK 1
+// Optional whole-pack initial reference. -1 waits for a full/resume command.
+// Prefer -1: confirm full/resume via battery commands instead of assuming SOC on every reset.
+// Runtime checkpoints and measured capacity use NVS, separate from EEPROM logs.
 #define DEMO_BATTERY_INITIAL_SOC_PERCENT -1.0F
 #define DEMO_BATTERY_CURRENT_OFFSET_MA   0.0F
-// +1 when INA219 positive current means discharge; -1 for reversed sensing.
+// PowerMonitor normalizes the configured INA219 wiring so discharge is positive.
 #define DEMO_BATTERY_DISCHARGE_SIGN      1
 #define DEMO_BATTERY_MAX_SAMPLE_GAP_MS   2500U
 

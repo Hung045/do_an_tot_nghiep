@@ -37,10 +37,14 @@ struct JournalRecord {
 // All operations are owned by storageTask (including CSV reads).
 class FlightRecorder {
 public:
-    static constexpr uint16_t kSlots = 512, kSampleSlots = 315;
+    // One unique 5 s sample per slot: 890 records across the free physical
+    // ranges, preserving the existing startup/event/marker addresses.
+    static constexpr uint16_t kSlots = 1024, kSampleSlots = 890;
     static constexpr uint16_t kStartupStart = 315, kStartupSlots = 5;
     static constexpr uint16_t kEventStart = 320, kEventSlots = 128;
-    static constexpr uint16_t kHistoryStart = 448, kHistorySlots = 63, kMarkerSlot = 511;
+    // Preserve startup/events and the persistent marker from the old 32-KiB
+    // layout. Sample ring uses slots 0..314, 448..510 and 512..1023.
+    static constexpr uint16_t kSampleExtensionStart = 448, kMarkerSlot = 511;
     esp_err_t initialize();
     esp_err_t appendSample(JournalRecord record);
     esp_err_t appendEvent(JournalRecord record);
@@ -56,10 +60,13 @@ public:
     static void printCsv(uint16_t slot, const JournalRecord &record);
 
 private:
+    esp_err_t updateStartupTime(const JournalRecord &record);
+    JournalRecord startup_;
+    bool startupSaved_ = false;
     esp_err_t writeSlot(uint16_t slot, const JournalRecord &record);
     esp_err_t saveMarker();
     DataLogger io_;
-    uint16_t sampleNext_ = 0, eventNext_ = 0, historyNext_ = 0;
+    uint16_t sampleNext_ = 0, eventNext_ = 0;
     uint32_t sequence_ = 0, session_ = 1;
     bool initialized_ = false, frozen_ = false, markerPending_ = false;
     bool firstFixSaved_ = false;

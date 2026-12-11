@@ -11,7 +11,39 @@ constexpr uint32_t kMagic = 0x334C4E4AU; // JNL3: UTC in formerly reserved bytes
 constexpr uint32_t kV2Magic = 0x324C4E4AU;
 constexpr uint32_t kStartupMagic = 0x3154534AU; // JST1: dedicated startup slots, same payload.
 constexpr uint32_t kLegacyMagic = 0x314D4C54U;
-static_assert(DEMO_AT24C256_CAPACITY_BYTES == 32768);
+static_assert(DEMO_AT24C512_CAPACITY_BYTES == 65536U);
+static_assert(FlightRecorder::kSlots * 64U == DEMO_AT24C512_CAPACITY_BYTES);
+static_assert(FlightRecorder::kSampleSlots + FlightRecorder::kStartupSlots +
+              FlightRecorder::kEventSlots + 1U == FlightRecorder::kSlots);
+constexpr uint16_t kPrimarySampleSlots = FlightRecorder::kStartupStart;
+constexpr uint16_t kFirstExtensionSlots = FlightRecorder::kMarkerSlot - FlightRecorder::kSampleExtensionStart;
+constexpr uint16_t kSecondExtensionStart = kPrimarySampleSlots + kFirstExtensionSlots;
+constexpr uint16_t samplePhysicalSlot(uint16_t index)
+{
+    if (index < kPrimarySampleSlots) return index;
+    if (index < kSecondExtensionStart)
+        return static_cast<uint16_t>(FlightRecorder::kSampleExtensionStart + index - kPrimarySampleSlots);
+    return static_cast<uint16_t>(512U + index - kSecondExtensionStart);
+}
+constexpr int sampleIndexForPhysicalSlot(uint16_t slot)
+{
+    if (slot < kPrimarySampleSlots) return slot;
+    if (slot >= FlightRecorder::kSampleExtensionStart && slot < FlightRecorder::kMarkerSlot)
+        return kPrimarySampleSlots + slot - FlightRecorder::kSampleExtensionStart;
+    if (slot > FlightRecorder::kMarkerSlot)
+        return kSecondExtensionStart + slot - 512U;
+    return -1;
+}
+static_assert(samplePhysicalSlot(0U) == 0U);
+static_assert(samplePhysicalSlot(kPrimarySampleSlots - 1U) == 314U);
+static_assert(samplePhysicalSlot(kPrimarySampleSlots) == FlightRecorder::kSampleExtensionStart);
+static_assert(samplePhysicalSlot(kSecondExtensionStart - 1U) == FlightRecorder::kMarkerSlot - 1U);
+static_assert(samplePhysicalSlot(kSecondExtensionStart) == 512U);
+static_assert(samplePhysicalSlot(FlightRecorder::kSampleSlots - 1U) == FlightRecorder::kSlots - 1U);
+static_assert(sampleIndexForPhysicalSlot(FlightRecorder::kSlots - 1U) == FlightRecorder::kSampleSlots - 1U);
+static_assert(sampleIndexForPhysicalSlot(315U) == -1);
+static_assert(sampleIndexForPhysicalSlot(447U) == -1);
+static_assert(sampleIndexForPhysicalSlot(FlightRecorder::kMarkerSlot) == -1);
 bool newer(uint32_t a, uint32_t b) { return static_cast<int32_t>(a - b) > 0; }
 uint32_t u32(const uint8_t *p) {
     return uint32_t(p[0]) | (uint32_t(p[1]) << 8) | (uint32_t(p[2]) << 16) | (uint32_t(p[3]) << 24);
@@ -104,10 +136,12 @@ esp_err_t FlightRecorder::writeSlot(uint16_t slot, const JournalRecord &record) 
 esp_err_t FlightRecorder::initialize() {
     initialized_=false;
     auto err=BoardI2c::initialize(DEMO_AUX_I2C_PORT); if(err!=ESP_OK) return err;
-    sampleNext_=eventNext_=historyNext_=0; sequence_=0; session_=1;
+    sampleNext_=eventNext_=0; sequence_=0; session_=1;
     frozen_=markerPending_=false; marker_=JournalRecord{};
     firstFixSaved_=false;
-    uint32_t newest[3]={}; bool found[3]={}; bool any=false, haveIncident=false, haveMarker=false;
+    startupSaved_=false; startup_=JournalRecord{};
+    uint32_t newestSample=0, newestEvent=0;
+    bool foundSample=false, foundEvent=false, any=false, haveIncident=false, haveMarker=false;
     JournalRecord lastIncident;
     for(uint16_t slot=0;slot<kSlots;++slot) {
         JournalRecord r; err=readSlot(slot,&r);
@@ -121,21 +155,31 @@ esp_err_t FlightRecorder::initialize() {
             if(r.kind==JournalKind::Frozen || r.kind==JournalKind::Armed) {marker_=r;haveMarker=true;}
             continue;
         }
-        const unsigned region=slot<kEventStart ? 0 : slot<kHistoryStart ? 1 : 2;
-        if(!found[region] || newer(r.sequence,newest[region])) {
-            found[region]=true; newest[region]=r.sequence;
-            if(region==0) sampleNext_=(slot+1)%kSampleSlots;
-            if(region==1) eventNext_=(slot-kEventStart+1)%kEventSlots;
-            if(region==2) historyNext_=(slot-kHistoryStart+1)%kHistorySlots;
-        }
-        if(region==1 && incident(r.kind) && (!haveIncident || newer(r.sequence,lastIncident.sequence))) {
-            haveIncident=true; lastIncident=r;
+        const int sampleIndex=sampleIndexForPhysicalSlot(slot);
+        if (sampleIndex>=0 && r.kind==JournalKind::Sample) {
+            // The old firmware stored each SAMPLE twice. On equal sequences,
+            // keep the primary slot (scanned first) as the migration anchor.
+            if (!foundSample || newer(r.sequence,newestSample)) {
+                foundSample=true;
+                newestSample=r.sequence;
+                sampleNext_=static_cast<uint16_t>((sampleIndex+1U)%kSampleSlots);
+            }
+        } else if (slot >= kEventStart && slot < kSampleExtensionStart) {
+            if (!foundEvent || newer(r.sequence,newestEvent)) {
+                foundEvent=true;
+                newestEvent=r.sequence;
+                eventNext_ = (slot - kEventStart + 1U) % kEventSlots;
+            }
+            if (incident(r.kind) && (!haveIncident || newer(r.sequence, lastIncident.sequence))) {
+                haveIncident = true;
+                lastIncident = r;
+            }
         }
     }
     frozen_=haveMarker && marker_.kind==JournalKind::Frozen;
     // Recover a successfully committed incident if power failed before its marker.
     if(!frozen_ && haveIncident && (!haveMarker || newer(lastIncident.sequence,marker_.sequence)) &&
-       (!found[2] || newer(lastIncident.sequence,newest[2]))) {
+       (!foundSample || newer(lastIncident.sequence,newestSample))) {
         frozen_=true; marker_=lastIncident; marker_.kind=JournalKind::Frozen; markerPending_=true;
     }
     initialized_=true; return ESP_OK;
@@ -150,15 +194,16 @@ esp_err_t FlightRecorder::appendSample(JournalRecord r) {
     if(!initialized_) return ESP_ERR_INVALID_STATE;
     if(r.throttle>100 || r.pwmPermille>1000) return ESP_ERR_INVALID_ARG;
     auto err=saveMarker(); if(err!=ESP_OK) return err;
+    // Once an incident is committed, protect the complete pre-incident ring
+    // until the user exports it and explicitly runs `eeprom arm`.
+    if(frozen_) return ESP_OK;
+    // The event record is the durable representation of fault/crash samples.
+    // Do not add a later fault-state snapshot to the protected pre-event ring.
+    if(r.state==4 || r.state==5 || (r.flags&J_CRASH)) return ESP_OK;
     r.kind=JournalKind::Sample; r.sequence=sequence_+1; r.session=session_;
-    err=writeSlot(sampleNext_,r); if(err!=ESP_OK) return err;
+    err=updateStartupTime(r); if(err!=ESP_OK) return err;
+    err=writeSlot(samplePhysicalSlot(sampleNext_),r); if(err!=ESP_OK) return err;
     sequence_=r.sequence; sampleNext_=(sampleNext_+1)%kSampleSlots;
-    // Do not contaminate PRE with a fault-state sample if its FIFO event has
-    // not been committed yet (control and telemetry run on different tasks).
-    if(!frozen_ && r.state!=4 && r.state!=5 && !(r.flags&J_CRASH)) {
-        err=writeSlot(kHistoryStart+historyNext_,r);
-        if(err==ESP_OK) historyNext_=(historyNext_+1)%kHistorySlots;
-    }
     return err;
 }
 esp_err_t FlightRecorder::appendEvent(JournalRecord r) {
@@ -172,15 +217,24 @@ esp_err_t FlightRecorder::appendEvent(JournalRecord r) {
         return ESP_ERR_INVALID_ARG;
     auto err=saveMarker(); if(err!=ESP_OK) return err;
     r.sequence=sequence_+1; r.session=session_;
+    err=updateStartupTime(r); if(err!=ESP_OK) return err;
     if(r.kind==JournalKind::Boot || (r.kind==JournalKind::FirstFix && !firstFixSaved_)) {
         JournalRecord startup=r;
         if(r.kind==JournalKind::Boot) {
             startup=JournalRecord{};
             startup.kind=JournalKind::Boot; startup.session=session_; startup.sequence=r.sequence;
-            startup.resetReason=r.resetReason; // No position or time before first fix.
+            startup.resetReason=r.resetReason;
+            if(r.utcSeconds>=1704067200U && r.utcSeconds<4102444800U) {
+                startup.utcSeconds=r.utcSeconds; startup.uptimeMs=r.uptimeMs;
+            }
+        } else if(startupSaved_) {
+            // Keep the first known time, independently of when GPS gets a fix.
+            startup.utcSeconds=startup_.utcSeconds;
+            startup.resetReason=startup_.resetReason;
         }
         err=writeSlot(kStartupStart+(session_-1)%kStartupSlots,startup);
         if(err!=ESP_OK) return err;
+        startup_=startup; startupSaved_=true;
         if(r.kind==JournalKind::FirstFix) firstFixSaved_=true;
     }
     err=writeSlot(kEventStart+eventNext_,r); if(err!=ESP_OK) return err;
@@ -192,6 +246,15 @@ esp_err_t FlightRecorder::appendEvent(JournalRecord r) {
         (void)saveMarker();
     }
     return ESP_OK;
+}
+esp_err_t FlightRecorder::updateStartupTime(const JournalRecord &r) {
+    if(!startupSaved_ || startup_.utcSeconds!=0 ||
+       r.utcSeconds<1704067200U || r.utcSeconds>=4102444800U) return ESP_OK;
+    JournalRecord updated=startup_;
+    updated.utcSeconds=r.utcSeconds; updated.sequence=r.sequence;
+    const auto err=writeSlot(kStartupStart+(session_-1)%kStartupSlots,updated);
+    if(err==ESP_OK) startup_=updated;
+    return err;
 }
 esp_err_t FlightRecorder::armHistory() {
     if(!initialized_) return ESP_ERR_INVALID_STATE;
@@ -213,7 +276,9 @@ const char *FlightRecorder::kindName(JournalKind k) {
 }
 const char *FlightRecorder::regionName(uint16_t slot) {
     if(slot>=kStartupStart && slot<kEventStart) return "STARTUP";
-    return slot<kEventStart ? "HISTORY" : slot<kHistoryStart ? "EVENT" : slot<kMarkerSlot ? "PRE" : "MARKER";
+    if(slot>=kEventStart && slot<kSampleExtensionStart) return "EVENT";
+    if(slot==kMarkerSlot) return "MARKER";
+    return "SAMPLE";
 }
 void FlightRecorder::printCsvHeader() {
     std::printf("EEPROM_CSV,region,slot,seq,session,uptime_ms,kind,state,fault,reset,flags,throttle_pct,pwm_permille,tilt_deg,roll_deg,servo_cmd_deg,voltage_v,current_ma,lat,lon,gps_age_ms,speed_mps,sat,light_pct,lux,power_age_ms,utc_seconds\n");

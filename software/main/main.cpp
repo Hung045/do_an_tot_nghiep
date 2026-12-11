@@ -1,5 +1,6 @@
-#include <cmath>
+﻿#include <cmath>
 #include <cstdio>
+#include <ctime>
 #include <cstdint>
 #include <atomic>
 #include <limits>
@@ -26,6 +27,16 @@
 #include "freertos/queue.h"
 #include "freertos/task.h"
 #include "sdkconfig.h"
+#include "nvs.h"
+#include "nvs_flash.h"
+
+// Compact periodic Monitor output; retain severity and monotonic timestamp.
+#define MONITOR_LOGI(format, ...) \
+    esp_log_write(ESP_LOG_INFO, TAG, "I (%lu) " format "\n", \
+                  static_cast<unsigned long>(esp_log_timestamp()), ##__VA_ARGS__)
+#define MONITOR_LOGW(format, ...) \
+    esp_log_write(ESP_LOG_WARN, TAG, "W (%lu) " format "\n", \
+                  static_cast<unsigned long>(esp_log_timestamp()), ##__VA_ARGS__)
 
 #ifndef DEMO_THROTTLE_ADC_MIN
 #define DEMO_THROTTLE_ADC_MIN 0
@@ -40,6 +51,7 @@ constexpr char TAG[] = "vehicle_system";
 constexpr uint32_t kControlPeriodMs = 20;
 constexpr uint32_t kTelemetryPeriodMs = 200;
 constexpr uint32_t kStoragePeriodMs = 1000;
+constexpr uint32_t kEepromSamplePeriodMs = 5000;
 constexpr uint32_t kMonitorPeriodMs = 1000;
 constexpr uint32_t kZeroThrottle = 2;
 constexpr uint32_t kStartThrottle = 5;
@@ -111,6 +123,9 @@ QueueHandle_t storageQueue = nullptr;
 QueueHandle_t storageStatusQueue = nullptr;
 QueueHandle_t journalEventQueue = nullptr;
 std::atomic<uint32_t> journalCommands{0};
+QueueHandle_t batteryCommands = nullptr;
+enum BatteryCommand : uint8_t { BatteryStatus, BatteryFull, BatteryTestFull,
+    BatteryTestEmpty, BatteryCancel, BatteryResume };
 std::atomic<uint32_t> journalDropped{0};
 std::atomic<bool> safetyFault{false};
 bool crashDetectorReadyForTelemetry = false;
@@ -264,6 +279,7 @@ void journalConsoleTask(void *)
 {
     char line[32] = {}; unsigned used=0; bool overflow=false;
     ESP_LOGI(TAG,"EEPROM commands: eeprom dump | eeprom arm (release protected history)");
+    ESP_LOGI(TAG,"Battery commands: battery status | full | test_full | test_empty | cancel | resume (prefix each with battery)");
     for(;;) {
         const int c=std::getchar();
         if(c==EOF) {std::clearerr(stdin); vTaskDelay(pdMS_TO_TICKS(50)); continue;}
@@ -271,6 +287,13 @@ void journalConsoleTask(void *)
             line[used]=0;
             if(!overflow && std::strcmp(line,"eeprom dump")==0) journalCommands.fetch_or(1);
             if(!overflow && std::strcmp(line,"eeprom arm")==0) journalCommands.fetch_or(2);
+            const char *batteryNames[]={"battery status","battery full","battery test_full",
+                "battery test_empty","battery cancel","battery resume"};
+            for(uint8_t i=0;!overflow && i<6;++i) {
+                if(std::strcmp(line,batteryNames[i])==0 &&
+                   (!batteryCommands || xQueueSend(batteryCommands,&i,0)!=pdPASS))
+                    ESP_LOGW(TAG,"Battery command queue unavailable/full; retry");
+            }
             used=0; overflow=false;
         } else if(c==8 || c==127) {if(used) --used;}
         else if(used<sizeof(line)-1) line[used++]=static_cast<char>(c);
@@ -291,6 +314,19 @@ void storageTask(void *)
     batteryConfig.currentOffsetMa = DEMO_BATTERY_CURRENT_OFFSET_MA;
     batteryConfig.dischargeSign = DEMO_BATTERY_DISCHARGE_SIGN;
     batteryConfig.maxGapMs = DEMO_BATTERY_MAX_SAMPLE_GAP_MS;
+    batteryConfig.voltageFilterMs = 5000;
+    nvs_handle_t batteryNvs=0;
+    bool batteryNvsReady=nvs_open("battery",NVS_READWRITE,&batteryNvs)==ESP_OK;
+    uint32_t savedSoc=UINT32_MAX, savedDesign=0, savedCapacity=0;
+    if(batteryNvsReady && nvs_get_u32(batteryNvs,"design",&savedDesign)==ESP_OK &&
+       savedDesign==static_cast<uint32_t>(batteryConfig.designCapacityMah)) {
+        if(nvs_get_u32(batteryNvs,"capacity",&savedCapacity)==ESP_OK && savedCapacity>0 &&
+           batteryConfig.measuredCapacityMah<=0) batteryConfig.measuredCapacityMah=savedCapacity;
+        (void)nvs_get_u32(batteryNvs,"soc",&savedSoc);
+    }
+    if(savedSoc<=10000) ESP_LOGI(TAG,"BATTERY saved SOC=%.2f%%; not auto-restored: off-time charge is unknown. battery resume confirms unchanged pack",
+        static_cast<double>(savedSoc)/100.0);
+    if(!batteryNvsReady) ESP_LOGW(TAG,"BATTERY NVS unavailable; calibration cannot survive reset");
     BatteryEstimator batteryEstimator(batteryConfig);
     ESP_LOGI(TAG, "BATTERY %dS | label=%.0f mAh | INA219 scope=%s | measured capacity=%.0f mAh (0=unknown)",
              DEMO_BATTERY_SERIES_CELLS, static_cast<double>(batteryConfig.designCapacityMah),
@@ -302,7 +338,11 @@ void storageTask(void *)
     pending.resetReason=static_cast<uint8_t>(esp_reset_reason());
     bool hasPending=true, eventHealthy=true, writeHealthy=false;
     TickType_t lastPower=xTaskGetTickCount()-pdMS_TO_TICKS(kStoragePeriodMs);
+    TickType_t lastEepromSample=xTaskGetTickCount()-pdMS_TO_TICKS(kEepromSamplePeriodMs);
     TickType_t lastEventTry=lastPower;
+    TickType_t lastBatterySave=lastPower;
+    bool batteryDirty=false, lastTestFailed=false, batteryAwaitSample=false;
+    uint32_t persistedSoc=savedSoc;
     uint16_t dumpSlot=FlightRecorder::kSlots;
     uint32_t dumpMaxSequence=0, dumped=0, dumpSkipped=0, droppedSeen=0;
     ESP_LOGI(TAG,"EEPROM session=%lu | pre-incident history=%s",static_cast<unsigned long>(dataLogger.session()),
@@ -337,14 +377,64 @@ void storageTask(void *)
             status.battery = batteryEstimator.update(status.power.busVoltageVolts,
                 status.power.rawCurrentMilliamps, status.powerValid,
                 static_cast<uint32_t>(status.sampledAt * portTICK_PERIOD_MS));
-            // Use the coherent telemetry context as captured, not later sensor data
-            // relabelled with an earlier event/control timestamp.
-            // Drain critical events before adding a later periodic sample to PRE.
-            const bool eventsWaiting=hasPending || (journalEventQueue && uxQueueMessagesWaiting(journalEventQueue)>0);
-            if(haveRecord && dataLoggerReadyForTelemetry && eventHealthy && !eventsWaiting)
-                writeHealthy=dataLogger.appendSample(record)==ESP_OK;
+            batteryAwaitSample=false;
+            if(batteryEstimator.capacityTestFailed() && !lastTestFailed)
+                ESP_LOGW(TAG,"BATTERY capacity test INVALID: missing data, long gap or charging; repeat from full; old SOH retained");
+            lastTestFailed=batteryEstimator.capacityTestFailed();
+            // Keep INA219/SOC integration at 1 Hz, but write periodic EEPROM
+            // samples every 5 s to extend retention without slowing battery estimation.
+            if(static_cast<TickType_t>(now-lastEepromSample)>=pdMS_TO_TICKS(kEepromSamplePeriodMs)) {
+                lastEepromSample=now;
+                // Use the coherent telemetry context as captured, not later sensor data
+                // relabelled with an earlier event/control timestamp. Drain critical
+                // events before adding a later periodic sample to the ring.
+                const bool eventsWaiting=hasPending ||
+                    (journalEventQueue && uxQueueMessagesWaiting(journalEventQueue)>0);
+                if(haveRecord && dataLoggerReadyForTelemetry && eventHealthy && !eventsWaiting)
+                    writeHealthy=dataLogger.appendSample(record)==ESP_OK;
+            }
             status.writeOk=writeHealthy;
             xQueueOverwrite(storageStatusQueue, &status);
+        }
+        uint8_t batteryCommand=0;
+        const bool handledBatteryCommand=batteryCommands && xQueueReceive(batteryCommands,&batteryCommand,0)==pdPASS;
+        if(handledBatteryCommand) {
+            bool accepted=true;
+            const bool fresh=status.powerValid && (xTaskGetTickCount()-status.sampledAt)<=pdMS_TO_TICKS(1500) &&
+                std::isfinite(status.power.busVoltageVolts) &&
+                status.power.busVoltageVolts>=batteryConfig.emptyVolts*0.5F;
+            switch(batteryCommand) {
+            case BatteryFull: accepted=fresh && batteryEstimator.setSoc(100); break;
+            case BatteryTestFull: accepted=fresh && batteryEstimator.beginCapacityTest(); break;
+            case BatteryTestEmpty: accepted=fresh && batteryEstimator.finishCapacityTest(); break;
+            case BatteryCancel: batteryEstimator.cancelCapacityTest(); break;
+            case BatteryResume: accepted=fresh && savedSoc<=10000 && batteryEstimator.setSoc(savedSoc/100.0F); break;
+            default: break;
+            }
+            if(batteryCommand!=BatteryStatus) {
+                ESP_LOGI(TAG,"BATTERY command=%u %s",batteryCommand,accepted?"OK":"REJECTED: check PACK scope, fresh sensor, calibration state and saved SOC");
+                if(accepted) {batteryDirty=true; batteryAwaitSample=true;}
+            }
+            ESP_LOGI(TAG,"BATTERY scope=%s | capacity=%.0f/%.0f mAh | test=%s | discharge=%.2f mAh",
+                batteryConfig.measuresWholePack?"PACK":"MOTOR",static_cast<double>(batteryEstimator.measuredCapacityMah()),
+                static_cast<double>(batteryConfig.designCapacityMah),batteryEstimator.capacityTestActive()?"ACTIVE":
+                batteryEstimator.capacityTestFailed()?"INVALID":"IDLE",static_cast<double>(batteryEstimator.testDischargedMah()));
+        }
+        const uint32_t checkpointSoc=status.battery.method==BatterySocMethod::CoulombCount && status.battery.socValid
+            ? static_cast<uint32_t>(std::lround(status.battery.socPercent*100.0F)) : UINT32_MAX;
+        // Save at most once per minute, except explicit calibration or invalidation.
+        // Do not publish a pre-command SOC checkpoint; wait for the next sensor sample.
+        if(batteryNvsReady && !handledBatteryCommand && !batteryAwaitSample && (xTaskGetTickCount()-status.sampledAt)<pdMS_TO_TICKS(200) &&
+           (now-lastBatterySave)>=pdMS_TO_TICKS(1000) &&
+           (batteryDirty || (now-lastBatterySave)>=pdMS_TO_TICKS(60000) ||
+            (persistedSoc<=10000 && checkpointSoc==UINT32_MAX))) {
+            lastBatterySave=now;
+            esp_err_t saved=nvs_set_u32(batteryNvs,"design",static_cast<uint32_t>(batteryConfig.designCapacityMah));
+            if(saved==ESP_OK) saved=nvs_set_u32(batteryNvs,"capacity",static_cast<uint32_t>(std::lround(batteryEstimator.measuredCapacityMah())));
+            if(saved==ESP_OK) saved=nvs_set_u32(batteryNvs,"soc",checkpointSoc);
+            if(saved==ESP_OK) saved=nvs_commit(batteryNvs);
+            if(saved==ESP_OK) {batteryDirty=false; persistedSoc=checkpointSoc;}
+            else ESP_LOGW(TAG,"BATTERY save failed: %s",esp_err_to_name(saved));
         }
         const uint32_t dropped=journalDropped.load();
         if(dropped!=droppedSeen) {
@@ -396,6 +486,7 @@ void telemetryTask(void *)
             ambientLux = light.ambientLux;
             lightDuty = light.duty;
         }
+        VehicleClock::poll();
         // Drain UART between snapshots (normally every 100 ms).
         if (gpsTrackerReadyForTelemetry) {
             const esp_err_t gpsErr = gpsTracker.readFix(&gpsFix);
@@ -496,38 +587,46 @@ void telemetryTask(void *)
         const char *eepromStatus = !dataLoggerReadyForTelemetry ? "MISSING"
                                                                 : (eepromWriteOk ? "OK" : "WRITE_ERROR");
 
-        ESP_LOGI(TAG, "========== VEHICLE | %.1f s | %s ==========",
-                 static_cast<double>(record.uptimeMilliseconds / 1000.0F), phase);
+        char realtime[32] = "CHUA DONG BO";
+        const uint32_t utcNow = VehicleClock::now();
+        if (utcNow != 0) {
+            const time_t vietnamTime = static_cast<time_t>(utcNow) + 7 * 3600;
+            tm calendar{};
+            if (gmtime_r(&vietnamTime, &calendar) != nullptr)
+                strftime(realtime, sizeof(realtime), "%Y-%m-%d %H:%M:%S", &calendar);
+        }
+        MONITOR_LOGI("====== VEHICLE | %s (VN) | %.1f s | %s ======",
+                 realtime, static_cast<double>(record.uptimeMilliseconds / 1000.0F), phase);
         if (snapshot.state == ControlState::Fault)
-            ESP_LOGW(TAG, "LOCK REASON: %s | MPU reads paused; fix cause and RESET", snapshot.faultReason);
-        ESP_LOGI(TAG, "MOTOR   throttle=%lu%% | PWM=%.1f%% | relay=%s",
+            MONITOR_LOGW("LOCK REASON: %s | MPU reads paused; fix cause and RESET", snapshot.faultReason);
+        MONITOR_LOGI("MOTOR   throttle=%lu%% | PWM=%.1f%% | relay=%s",
                  static_cast<unsigned long>(snapshot.throttlePercent),
                  static_cast<double>(snapshot.dutyPermille / 10.0F),
                  snapshot.relayOn ? "ON" : "OFF");
         if (crashDetectorReadyForTelemetry && snapshot.rollValid && snapshot.state != ControlState::Fault) {
-            ESP_LOGI(TAG, "MPU6050 OK | tilt=%.0f deg", static_cast<double>(record.tiltDegrees));
+            MONITOR_LOGI("MPU6050 OK | tilt=%.0f deg", static_cast<double>(record.tiltDegrees));
         } else {
-            ESP_LOGI(TAG, "MPU6050 %s", !crashDetectorReadyForTelemetry ? "MISSING" :
+            MONITOR_LOGI("MPU6050 %s", !crashDetectorReadyForTelemetry ? "MISSING" :
                      snapshot.state == ControlState::Fault ? "PAUSED_FAULT" : "RECOVERING");
         }
         if (std::isfinite(ambientLux) && ambientLux >= 0.0F) {
-            ESP_LOGI(TAG, "BH1750  OK | lux=%.0f", static_cast<double>(ambientLux));
+            MONITOR_LOGI("BH1750  OK | lux=%.0f", static_cast<double>(ambientLux));
         } else {
-            ESP_LOGI(TAG, "BH1750  UNAVAILABLE");
+            MONITOR_LOGI("BH1750  UNAVAILABLE");
         }
-        ESP_LOGI(TAG, "LIGHT   %s | duty=%lu%%",
+        MONITOR_LOGI("LIGHT   %s | duty=%lu%%",
                  snapshot.state == ControlState::Fault ? "BLINK" :
                  (lightDuty > 0U ? "ON" : "OFF"),
                  static_cast<unsigned long>(lightDuty));
-        ESP_LOGI(TAG, "EEPROM  %s", eepromStatus);
+        MONITOR_LOGI("EEPROM  %s", eepromStatus);
         if (powerValid) {
-            ESP_LOGI(TAG, "INA219  OK | %.2f V | %.0f mA",
+            MONITOR_LOGI("INA219  OK | %.2f V | %.0f mA",
                      static_cast<double>(record.busVoltageVolts),
                      static_cast<double>(record.currentMilliamps));
         } else if (powerMonitorReadyForTelemetry) {
-            ESP_LOGW(TAG, "INA219  DATA_UNAVAILABLE | read failed, pending or stale");
+            MONITOR_LOGW("INA219  DATA_UNAVAILABLE | read failed, pending or stale");
         } else {
-            ESP_LOGI(TAG, "INA219  MISSING");
+            MONITOR_LOGI("INA219  MISSING");
         }
 
         char socText[16] = "--";
@@ -536,11 +635,11 @@ void telemetryTask(void *)
             std::snprintf(socText, sizeof(socText), "%.1f%%", static_cast<double>(battery.socPercent));
         if (battery.sohPercent >= 0.0F)
             std::snprintf(sohText, sizeof(sohText), "%.1f%%", static_cast<double>(battery.sohPercent));
-        ESP_LOGI(TAG, "BATTERY SOC=%s (%s) | SOH=%s", socText,
+        MONITOR_LOGI("BATTERY SOC=%s (%s) | SOH=%s", socText,
                  battery.socPercent < 0.0F ? "UNAVAILABLE" :
                  battery.coulombCounting ? "COULOMB_EST" : "VOLTAGE_EST", sohText);
 
-        ESP_LOGI(TAG, "SERVO %s | roll=%.0f | cmd=%.0f deg",
+        MONITOR_LOGI("SERVO %s | roll=%.0f | cmd=%.0f deg",
                  !snapshot.servoReady ? "UNAVAILABLE" : snapshot.servoTracking ? "TRACKING" : "CENTERING",
                  static_cast<double>(snapshot.rollValid ? snapshot.rollDegrees :
                      std::numeric_limits<float>::quiet_NaN()),
@@ -559,13 +658,18 @@ void telemetryTask(void *)
                  static_cast<long>(gpsDiagnostics.rxAgeMs),
                  static_cast<long>(gpsDiagnostics.nmeaAgeMs));
         if (record.gps.valid) {
-            ESP_LOGI(TAG, "GPS     FIX | sat=%lu | lat=%.6f | lon=%.6f",
+            MONITOR_LOGI("GPS     FIX | sat=%lu | lat=%.6f | lon=%.6f",
                      static_cast<unsigned long>(record.gps.satellitesInView),
                      record.gps.latitudeDegrees,
                      record.gps.longitudeDegrees);
         } else {
-            ESP_LOGI(TAG, "GPS     %s | sat=%lu", gpsStatusName(gpsDiagnostics.status),
+            MONITOR_LOGI("GPS     %s | sat=%lu", gpsStatusName(gpsDiagnostics.status),
                      static_cast<unsigned long>(record.gps.satellitesInView));
+        }
+        if (record.gps.valid && std::isfinite(record.gps.speedMetersPerSecond)) {
+            MONITOR_LOGI("SPEED   %.1f km/h | GPS", static_cast<double>(record.gps.speedMetersPerSecond * 3.6F));
+        } else {
+            MONITOR_LOGI("SPEED   -- | GPS no fix");
         }
 
         std::printf("\n");
@@ -657,7 +761,7 @@ void controlTask(void *)
     err = dataLogger.initialize();
     const bool dataLoggerReady = (err == ESP_OK);
     if (!dataLoggerReady) {
-        ESP_LOGW(TAG, "AT24C256 unavailable: %s", esp_err_to_name(err));
+        ESP_LOGW(TAG, "AT24C512N unavailable: %s", esp_err_to_name(err));
     } else {
         ESP_LOGI(TAG,"EEPROM restored | next session=%lu | last seq=%lu | pre=%s",
                  static_cast<unsigned long>(dataLogger.session()),static_cast<unsigned long>(dataLogger.sequence()),
@@ -900,6 +1004,9 @@ void controlTask(void *)
 
 extern "C" void app_main(void)
 {
+    const auto nvsErr=nvs_flash_init();
+    if(nvsErr!=ESP_OK) ESP_LOGW(TAG,"NVS initialization failed: %s; stored battery state unavailable",esp_err_to_name(nvsErr));
+    batteryCommands=xQueueCreate(8,sizeof(uint8_t));
 #if CONFIG_FREERTOS_UNICORE
     constexpr BaseType_t controlCore = 0;
 #else

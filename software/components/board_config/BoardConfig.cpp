@@ -94,6 +94,17 @@ esp_err_t initialize(i2c_port_t port)
              static_cast<int>(port), isMpu ? "MPU6050" : "BH1750/EEPROM/INA219",
              config.sda_io_num, config.scl_io_num,
              static_cast<unsigned long>(DEMO_I2C_FREQUENCY_HZ));
+    const int sdaLevel = gpio_get_level(config.sda_io_num);
+    const int sclLevel = gpio_get_level(config.scl_io_num);
+    if (sdaLevel == 0 || sclLevel == 0) {
+        ESP_LOGW("BoardI2c", "I2C%d BUS NOT IDLE after init: SDA%d=%d SCL%d=%d; check short, wiring, pull-ups, or a device holding the line",
+                 static_cast<int>(port), config.sda_io_num, sdaLevel,
+                 config.scl_io_num, sclLevel);
+    } else {
+        ESP_LOGI("BoardI2c", "I2C%d idle lines HIGH: SDA%d=%d SCL%d=%d",
+                 static_cast<int>(port), config.sda_io_num, sdaLevel,
+                 config.scl_io_num, sclLevel);
+    }
     return ESP_OK;
 }
 
@@ -120,12 +131,15 @@ esp_err_t deviceFor(i2c_port_t port, uint8_t address, i2c_master_dev_handle_t *d
 }
 
 esp_err_t finish(i2c_port_t port, uint8_t address, const char *operation,
-                 TickType_t startedAt, esp_err_t err)
+                 TickType_t startedAt, int sdaBefore, int sclBefore,
+                 esp_err_t err)
 {
     auto &bus = buses[static_cast<unsigned>(port)];
     const TickType_t now = xTaskGetTickCount();
     if (err != ESP_OK) {
-        if (err == ESP_ERR_TIMEOUT) {
+        // IDF 5.5 can report a hardware I2C timeout as INVALID_STATE. Back off
+        // on either result so a wedged bus is not hammered by every sensor task.
+        if (err == ESP_ERR_TIMEOUT || err == ESP_ERR_INVALID_STATE) {
             bus.coolingDown = true;
             bus.failedAt = now;
         }
@@ -135,11 +149,19 @@ esp_err_t finish(i2c_port_t port, uint8_t address, const char *operation,
             const bool mpu = port == DEMO_MPU_I2C_PORT;
             const gpio_num_t sda = mpu ? DEMO_MPU_I2C_SDA_GPIO : DEMO_AUX_I2C_SDA_GPIO;
             const gpio_num_t scl = mpu ? DEMO_MPU_I2C_SCL_GPIO : DEMO_AUX_I2C_SCL_GPIO;
-            // Levels are sampled AFTER the driver returns/recovery, not at the fault edge.
-            ESP_LOGW("BoardI2c", "I2C%d ERROR addr=0x%02X op=%s err=%s elapsed=%lu ms | SDA%d=%d SCL%d=%d (after driver) | total=%lu",
+            const int sdaAfter = gpio_get_level(sda);
+            const int sclAfter = gpio_get_level(scl);
+            const char *lineDiagnosis =
+                sdaBefore == 0 ? "SDA_LOW_BEFORE_TRANSFER" :
+                sclBefore == 0 ? "SCL_LOW_BEFORE_TRANSFER" :
+                sdaAfter == 0 ? "SDA_WENT_LOW_DURING_TRANSFER" :
+                sclAfter == 0 ? "SCL_WENT_LOW_DURING_TRANSFER" :
+                "LINES_HIGH_CHECK_DEVICE_ACK_OR_SIGNAL_QUALITY";
+            ESP_LOGW("BoardI2c", "I2C%d ERROR addr=0x%02X op=%s err=%s elapsed=%lu ms | pre[SDA%d=%d SCL%d=%d] post[SDA=%d SCL=%d] diagnosis=%s | total=%lu",
                      static_cast<int>(port), address, operation, esp_err_to_name(err),
                      static_cast<unsigned long>((now-startedAt)*portTICK_PERIOD_MS),
-                     static_cast<int>(sda), gpio_get_level(sda), static_cast<int>(scl), gpio_get_level(scl),
+                     static_cast<int>(sda), sdaBefore, static_cast<int>(scl), sclBefore,
+                     sdaAfter, sclAfter, lineDiagnosis,
                      static_cast<unsigned long>(bus.errorCount));
             bus.reportedError = true;
             bus.lastReportAt = now;
@@ -167,8 +189,15 @@ esp_err_t write(i2c_port_t port, uint8_t address, const uint8_t *data, size_t si
     if (!data || !size) return ESP_ERR_INVALID_ARG;
     i2c_master_dev_handle_t device = nullptr;
     const esp_err_t err = deviceFor(port, address, &device);
+    if (err != ESP_OK) return err;
     const TickType_t startedAt = xTaskGetTickCount();
-    return err == ESP_OK ? finish(port, address, "WRITE", startedAt, i2c_master_transmit(device, data, size, timeoutMs(timeout))) : err;
+    const bool mpu = port == DEMO_MPU_I2C_PORT;
+    const gpio_num_t sda = mpu ? DEMO_MPU_I2C_SDA_GPIO : DEMO_AUX_I2C_SDA_GPIO;
+    const gpio_num_t scl = mpu ? DEMO_MPU_I2C_SCL_GPIO : DEMO_AUX_I2C_SCL_GPIO;
+    const int sdaBefore = gpio_get_level(sda);
+    const int sclBefore = gpio_get_level(scl);
+    const esp_err_t transferErr = i2c_master_transmit(device, data, size, timeoutMs(timeout));
+    return finish(port, address, "WRITE", startedAt, sdaBefore, sclBefore, transferErr);
 }
 
 esp_err_t read(i2c_port_t port, uint8_t address, uint8_t *data, size_t size, TickType_t timeout)
@@ -176,8 +205,15 @@ esp_err_t read(i2c_port_t port, uint8_t address, uint8_t *data, size_t size, Tic
     if (!data || !size) return ESP_ERR_INVALID_ARG;
     i2c_master_dev_handle_t device = nullptr;
     const esp_err_t err = deviceFor(port, address, &device);
+    if (err != ESP_OK) return err;
     const TickType_t startedAt = xTaskGetTickCount();
-    return err == ESP_OK ? finish(port, address, "READ", startedAt, i2c_master_receive(device, data, size, timeoutMs(timeout))) : err;
+    const bool mpu = port == DEMO_MPU_I2C_PORT;
+    const gpio_num_t sda = mpu ? DEMO_MPU_I2C_SDA_GPIO : DEMO_AUX_I2C_SDA_GPIO;
+    const gpio_num_t scl = mpu ? DEMO_MPU_I2C_SCL_GPIO : DEMO_AUX_I2C_SCL_GPIO;
+    const int sdaBefore = gpio_get_level(sda);
+    const int sclBefore = gpio_get_level(scl);
+    const esp_err_t transferErr = i2c_master_receive(device, data, size, timeoutMs(timeout));
+    return finish(port, address, "READ", startedAt, sdaBefore, sclBefore, transferErr);
 }
 
 esp_err_t writeRead(i2c_port_t port, uint8_t address, const uint8_t *tx, size_t txSize,
@@ -186,8 +222,16 @@ esp_err_t writeRead(i2c_port_t port, uint8_t address, const uint8_t *tx, size_t 
     if (!tx || !txSize || !rx || !rxSize) return ESP_ERR_INVALID_ARG;
     i2c_master_dev_handle_t device = nullptr;
     const esp_err_t err = deviceFor(port, address, &device);
+    if (err != ESP_OK) return err;
     const TickType_t startedAt = xTaskGetTickCount();
-    return err == ESP_OK ? finish(port, address, "WRITE_READ", startedAt, i2c_master_transmit_receive(device, tx, txSize, rx, rxSize, timeoutMs(timeout))) : err;
+    const bool mpu = port == DEMO_MPU_I2C_PORT;
+    const gpio_num_t sda = mpu ? DEMO_MPU_I2C_SDA_GPIO : DEMO_AUX_I2C_SDA_GPIO;
+    const gpio_num_t scl = mpu ? DEMO_MPU_I2C_SCL_GPIO : DEMO_AUX_I2C_SCL_GPIO;
+    const int sdaBefore = gpio_get_level(sda);
+    const int sclBefore = gpio_get_level(scl);
+    const esp_err_t transferErr =
+        i2c_master_transmit_receive(device, tx, txSize, rx, rxSize, timeoutMs(timeout));
+    return finish(port, address, "WRITE_READ", startedAt, sdaBefore, sclBefore, transferErr);
 }
 
 } // namespace BoardI2c

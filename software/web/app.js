@@ -75,6 +75,7 @@ function updateGpsFreshness() {
     show("lighting-freshness", "Dữ liệu cũ — chờ ESP32");
     show("gps-summary", "Dữ liệu cũ");
     show("gps-status", "Chờ cập nhật từ ESP32");
+    show("gps-speed", "—");
     if (gpsMap) show("map-status", "Mất cập nhật GPS — điểm trên bản đồ là vị trí nhận trước đó.");
   }
 }
@@ -96,9 +97,11 @@ function updateMap(data) {
     gpsMarker.setLatLng(point);
   }
   gpsMarker.setOpacity(1);
+  const popupSpeed = Number.isFinite(data.speed_mps)
+    ? `${(data.speed_mps * 3.6).toFixed(1)} km/h` : "Tốc độ chưa có";
   gpsMarker.bindPopup(
     `<strong>Vị trí xe</strong><br>${data.latitude_deg.toFixed(6)}, ${data.longitude_deg.toFixed(6)}` +
-    `<br>${data.satellites ?? 0} vệ tinh · ${(data.speed_mps ?? 0).toFixed(2)} m/s`
+    `<br>${data.satellites ?? 0} vệ tinh · ${popupSpeed}`
   );
 
   const previous = gpsTrailPoints[gpsTrailPoints.length - 1];
@@ -231,7 +234,7 @@ function checkCommandState(data) {
   }
 
   if (data.phase === "LOCKED") {
-    setAlert("Đưa tay ga về 0–2% trong một giây để mở khóa khởi động.", "warning");
+    setAlert("Đưa tay ga về 0–2% để mở khóa khởi động.", "warning");
     return;
   }
 
@@ -423,6 +426,8 @@ function renderSystemTelemetry(data) {
   show("gps-fix", !data.gps_available ? "—" : data.gps_valid
     ? `${data.latitude_deg.toFixed(6)}, ${data.longitude_deg.toFixed(6)}`
     : "Chưa có vị trí");
+  const gpsSpeedValid = data.gps_available && data.gps_valid && Number.isFinite(data.speed_mps);
+  show("gps-speed", gpsSpeedValid ? `${(data.speed_mps * 3.6).toFixed(1)} km/h` : "—");
   const powerValid = data.power_available && data.power_valid !== false &&
     Number.isFinite(data.bus_voltage_v) && Number.isFinite(data.current_ma);
   show("power-status", !data.power_available ? "Chưa khởi tạo được INA219" : !powerValid

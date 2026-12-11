@@ -156,7 +156,7 @@ Sau khi flash và cập nhật web, nhấn **Ctrl+F5**.
    sau đó tắt nguồn và lắp tay servo để đèn hướng thẳng. Trục servo đặt dọc thân xe
    để đèn nghiêng bù trái/phải; dùng đèn nhẹ và để dây đủ chùng.
 3. Nghiêng MPU lần lượt trái/phải khoảng 15–30°. Góc mục tiêu và góc lệnh phải
-   đổi mượt và ngược chiều roll theo tỷ lệ 1:1, trong giới hạn mặc định 50–130°.
+   đổi mượt và ngược chiều roll theo tỷ lệ 1:1, trong giới hạn lệnh 20–160°.
    Roll +20° → lệnh khoảng 70°, roll −20° → khoảng 110°. Về phẳng thì trở về giữa.
    Đây là lệnh, cần kiểm tra góc thật; servo quay nhiều vòng ở bài thử độc lập
    chưa đáp ứng yêu cầu giữ vị trí. Bộ lọc gyro/gia tốc không bảo đảm giữ ngang
@@ -188,7 +188,7 @@ Firmware cũ thiếu `power_valid` được ghi rõ là chưa có xác nhận s�
 
 ## SOC và SOH của pin
 
-Pin hiện tại: 18650 3S, nhãn 10000 mAh. INA219 chỉ đo dòng **nhánh motor**.
+Pin hiện tại: 18650 3S, nhãn 10800 mAh, mốc điện áp hiển thị 9,6–12,6 V. INA219 với shunt R100 (100 mΩ) được cấu hình đo dòng toàn bộ mạch/pin; cấu hình firmware không tự xác minh cách đấu dây thực tế.
 SOC đang là ước lượng thô theo điện áp, có thể giảm khi tải chạy và tăng lại
 khi tải dừng. SOH hiện chưa xác định vì chưa đo dung lượng thực tế; không mặc
 định là 100%. Cấu hình và cách nhập dung lượng nằm trong phần Battery SOC / SOH
@@ -203,7 +203,7 @@ Trường `battery` trong `vehicle/telemetry`:
 | `soc_method` | `voltage_estimate`, `coulomb_count` hoặc `unavailable` |
 | `discharged_mah` | Lượng xả tích lũy quan sát trong phiên; `null` với mạch hiện tại |
 | `counting_valid` | Chỉ đúng khi đo toàn pin và quan sát dòng không bị gián đoạn |
-| `current_scope` | `motor` (hiện tại) hoặc `pack` |
+| `current_scope` | `pack` trên cấu hình hiện tại; `motor` chỉ để nhận diện dữ liệu từ firmware cũ |
 
 Firmware loại số đo cũ quá 2,5 giây; web ẩn SOC khi `power_valid:false`
 hoặc không nhận telemetry trong 5 giây. SOH đã nhập là tỷ lệ tĩnh nên vẫn
