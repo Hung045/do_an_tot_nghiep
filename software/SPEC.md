@@ -24,20 +24,19 @@ Roll dùng complementary filter 500 ms, gyro ±250°/s và gia tốc ±2g; bỏ 
 khi độ lớn nằm ngoài 0,8–1,2g. Mất mẫu hoặc khoảng đọc >100 ms thì khởi tạo lại roll từ gia tốc.
 Tilt phát hiện ngã vẫn tính từ gia tốc theo logic cũ. Đây là ước lượng một trục, không bảo đảm
 giữ ngang khi cua kéo dài, tăng tốc mạnh hoặc đồng thời chúi/ngửa; chưa có phản hồi góc đèn.
-Trục servo phải dọc thân xe, MPU X hướng trước/Y ngang/Z lên. Cần servo vị trí hoạt động đúng;
-chiếc đã quay nhiều vòng ở bài thử riêng chưa được xác nhận phù hợp. Không thay GPIO.
+Trục servo phải dọc thân xe, MPU X hướng trước/Y ngang/Z lên. MG90S loại vị trí đã chạy trong bài thử riêng; sau lắp vẫn cần xác nhận chiều bù và góc cơ khí thực tế. Không thay GPIO.
 
 ## 2. Thông số cần giữ thống nhất
 
 | Hạng mục | Giá trị hiện tại |
 |---|---|
 | Biến trở / motor / relay | GPIO33 (ADC1 kênh 5) / GPIO32 / GPIO26; GPIO26 qua C1815, mức cao ra lệnh đóng relay |
-| Đèn / MG90S | GPIO25 / GPIO27 |
+| Đèn / MG90S | GPIO25 PWM / GPIO27 servo. LED 3,3 V–1 W hiện nối trực tiếp GPIO25 (nguy hiểm; phải lắp tầng driver giới hạn dòng trước khi cấp nguồn) |
 | MPU6050 | SDA21, SCL22; địa chỉ 0x68 |
 | BH1750 / INA219 / EEPROM | Chung SDA18, SCL19; địa chỉ 0x23 hoặc 0x5C / 0x40 / 0x50 |
 | GPS | TX GPS → GPIO16; RX GPS ← GPIO17; 9600 baud |
 | Điều khiển / dữ liệu trực tiếp | Khoảng 20 ms / 200 ms (5 Hz), thêm bản tin khi trạng thái đổi |
-| INA219 + EEPROM / Monitor | INA219 và mẫu định kỳ khoảng 1 Hz; sự kiện qua FIFO riêng; Monitor khoảng 1 Hz |
+| INA219 + EEPROM / Monitor | INA219/SOC khoảng 1 Hz; mẫu EEPROM mỗi 5 giây; sự kiện qua FIFO riêng; Monitor khoảng 1 Hz |
 | MQTT | `vehicle/motor`, `vehicle/telemetry`: QoS 0; `vehicle/event`: QoS 1; không retained |
 | Dữ liệu cũ | Web cảnh báo sau 5 giây không nhận; số đo nguồn quá 2,5 giây không còn hợp lệ |
 | Build | ESP32, ESP-IDF 5.5.5; kit hiện flash 4 MB, phân vùng ứng dụng 1 MB |
@@ -78,8 +77,7 @@ Tắt nguồn trước khi đổi dây; không tạo lỗi bằng cách chập S
 **Đã từng quan sát:** motor chạy theo ga; MPU/BH1750 đọc được; GPS có FIX;
 web nhận dữ liệu. Đây chưa phải nghiệm thu độ ổn định toàn hệ thống.
 
-**Chưa giải quyết/kiểm chứng đầy đủ:** timeout MQTT, I2C lỗi khi tích hợp tải,
-INA219 gây lỗi bus và EEPROM báo MISSING trong các lần thử gần đây.
+**Cần kiểm chứng lại trên mạch sau các lần thay module:** độ ổn định I2C khi tất cả cảm biến cùng hoạt động, lỗi ghi EEPROM và timeout MQTT. Các lần thử trước từng ghi nhận INA219/EEPROM không sẵn sàng; chưa kết luận đó là lỗi hiện tại.
 Chưa có phản hồi relay/servo, đo RPM, bảo vệ quá dòng hoặc OTA.
 SOC/SOH đã có phần mềm hiển thị nhưng chưa hiệu chuẩn/nghiệm thu trên pin thực:
 SOC hiện là thang điện áp tuyến tính, không phải đường cong xả của cell.

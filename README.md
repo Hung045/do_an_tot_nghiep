@@ -5,9 +5,10 @@ Project gồm firmware ESP32 trong `software/` và tài liệu/sơ đồ phần 
 ## Cấu hình phần cứng đã thống nhất
 
 - ESP32 DOIT DevKit V1.
-- GPIO33: biến trở tay ga; GPIO32: PWM LR7843; GPIO25: PWM driver đèn; GPIO26: C1815 điều khiển relay; GPIO27: tín hiệu servo MG90S.
-- Servo MG90S: tâm 90°, giới hạn lệnh 20–160°.
-- INA219 với shunt R100 (100 mΩ), cấu hình đo dòng toàn bộ mạch/pin.
+- GPIO33: biến trở tay ga; GPIO32: PWM LR7843; GPIO25: tín hiệu PWM driver đèn; GPIO26 HIGH: C1815 bật relay; GPIO27: tín hiệu MG90S.
+- Servo MG90S: tâm 90°, giới hạn lệnh 20–160°; ánh xạ xung danh định 500–2500 µs cho 0–180°.
+- INA219 với shunt R100 (100 mΩ), cấu hình đo dòng toàn pack; đường sạc/xả đều phải qua cảm biến. EEPROM thay chip AT24C512N, 64 KiB.
+- Động cơ GA25-370 qua module LR7843 và tiếp điểm relay đúng dòng định mức.
 - Pin 18650 3S, dung lượng nhãn 10800 mAh; mốc hiển thị điện áp 9,6–12,6 V.
 - LM2596 hạ áp; relay điều khiển qua C1815.
 - PCB được làm thủ công. Kiểm tra đối chiếu chân và đường nguồn với schematic trước khi cấp tải.

@@ -123,33 +123,48 @@ def reset_description(value):
 
 def diagnostic_notes(row):
     if row.get("kind") == "BOOT":
-        return ["Khởi động hệ thống", reset_description(row.get("reset", ""))]
+        return [f"Reset: {reset_description(row.get('reset', ''))}"]
     if row.get("kind") == "LEGACY":
-        return ["Bản ghi cũ: không đủ thông tin chẩn đoán"]
+        return []
+    if row.get("kind") == "FIRST_FIX":
+        return []
     notes = []
     fault = row.get("fault_name", "UNKNOWN")
-    mpu_issue = fault in ("MPU_UNAVAILABLE", "MPU_READ_OR_TIMEOUT") or not row.get("mpu_valid")
-    if mpu_issue:
-        message = "Mất dữ liệu MPU" if fault == "MPU_READ_OR_TIMEOUT" else "Chưa có dữ liệu MPU hợp lệ"
-        if row.get("servo_ready") and not row.get("servo_tracking"):
-            message += "; tạm dừng bù góc"
-        notes.append(message)
-    labels = {"THROTTLE_ADC": "Lỗi đọc tay ga", "OUTPUT_OR_INIT": "Lỗi đầu ra hoặc khởi tạo",
-              "TASK_ALLOCATION": "Lỗi tạo tác vụ", "OTHER": "Sự cố khác", "UNKNOWN": "Chưa xác định lỗi"}
-    if fault in labels:
-        notes.append(labels[fault])
-    if fault == "CRASH" or row.get("crash_latched"):
-        notes.append("Đã phát hiện ngã")
-    if not row.get("power_valid"):
-        notes.append("Chưa có dữ liệu nguồn hợp lệ")
-    if not row.get("servo_ready"):
-        notes.append("Servo chưa sẵn sàng")
-    elif not row.get("servo_tracking") and not mpu_issue:
-        notes.append("Servo tạm dừng bù góc")
-    if not row.get("light_valid"):
-        notes.append("Chưa có dữ liệu đèn hợp lệ")
-    if row.get("light_fault_blink"):
-        notes.append("Đèn nhấp nháy cảnh báo")
+    kind = row.get("kind", "")
+    state = row.get("state_name", "UNKNOWN")
+
+    # Keep diagnostics focused on causes; state names remain in the state column.
+    if kind == "STATE":
+        if state == "READY":
+            notes.append("Tay ga ≤2%: hệ thống sẵn sàng, motor đang tắt")
+        elif state == "RELAY_WAIT":
+            notes.append("Tay ga ≥5%: relay đã bật, chờ 100 ms trước khi cấp PWM")
+        elif state == "LOCKED":
+            notes.append("Chưa thỏa điều kiện mở khóa: đưa tay ga về ≤2%")
+        else:
+            notes.append("Điều kiện điều khiển thay đổi")
+    elif kind == "START":
+        notes.append("Relay đã ổn định 100 ms; bắt đầu cấp PWM theo tay ga")
+    elif kind == "MPU_LOST":
+        notes.append("MPU6050 không có mẫu hợp lệ; motor bị ngắt an toàn")
+    elif kind == "RECOVERED":
+        notes.append("MPU6050 đã có mẫu ổn định; cần về ga ≤2% để mở lại")
+    elif kind == "CRASH":
+        notes.append("MPU6050 phát hiện nghiêng từ 60° liên tục 200 ms; motor bị khóa")
+    elif kind == "FAULT":
+        if fault == "THROTTLE_ADC":
+            notes.append("Lỗi đọc ADC tay ga")
+        elif fault == "MPU_UNAVAILABLE":
+            notes.append("Không tìm thấy MPU6050")
+        elif fault == "MPU_READ_OR_TIMEOUT":
+            notes.append("MPU6050 đọc lỗi hoặc timeout")
+        elif fault == "TASK_ALLOCATION":
+            notes.append("Không tạo được tác vụ điều khiển")
+        elif fault == "OUTPUT_OR_INIT":
+            notes.append("Lỗi khởi tạo hoặc điều khiển đầu ra")
+        else:
+            notes.append("Lỗi an toàn chưa phân loại")
+
     return notes
 
 
@@ -177,7 +192,7 @@ def compact_rows(rows):
             "time": row.get("time", ""),
             "session": row.get("session", ""),
             "state": STATE_LABELS.get(row.get("state_name"), "UNKNOWN"),
-            "diagnostics": "; ".join(notes) if notes else "OK",
+            "diagnostics": "; ".join(notes),
             "throttle": row.get("throttle_pct", ""),
             "pwm": scaled(row.get("pwm_permille"), 0.1),
             "relay": "UNKNOWN" if legacy else ("ON" if row.get("relay_command") else "OFF"),
@@ -211,11 +226,11 @@ def startup_rows(raw_rows, display_rows):
         summary = dict.fromkeys(display_rows[0], "")
         summary.update(session=session)
         summary["time"] = row.get("time", "")
-        summary["diagnostics"] = "" if summary["time"] else "Chưa đồng bộ giờ"
+        summary["diagnostics"] = "; ".join(diagnostic_notes(row))
         if row.get("kind") == "FIRST_FIX" and row.get("gps_map_url"):
             summary["gps_map_url"] = row["gps_map_url"]
             summary["time"] = row.get("time", "")
-            summary["diagnostics"] = "" if summary["time"] else "Chưa đồng bộ giờ"
+            summary["diagnostics"] = "; ".join(diagnostic_notes(row))
         summaries.append(summary)
     while len(summaries) < 5:
         empty = dict.fromkeys(display_rows[0], "")

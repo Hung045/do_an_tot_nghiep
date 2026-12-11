@@ -10,7 +10,7 @@ Mạch dùng ESP32 DOIT DevKit V1. Sơ đồ nguyên lý và PCB được thiế
 
 ## Thành phần và nguồn
 
-ESP32, biến trở tay ga, module điều khiển motor LR7843, relay 5 V qua transistor C1815, đèn LED, servo MG90S, MPU6050, BH1750, INA219, EEPROM AT24C256 và GPS NEO-6M.
+ESP32, biến trở tay ga, module điều khiển motor LR7843, relay 5 V qua transistor C1815, đèn LED 3,3 V / 1 W qua tầng driver, servo MG90S, MPU6050, BH1750, INA219, EEPROM AT24C512N và GPS NEO-6M.
 
 Pin sử dụng là pack 18650 3S, dung lượng nhãn 10800 mAh. Firmware dùng 9,6 V và 12,6 V làm mốc thấp/cao cho ước lượng hiển thị pin. Module LM2596 hạ áp pack xuống 5 V cho các tải phù hợp; ESP32 và các module phải được cấp đúng điện áp. Servo dùng nguồn 5 V riêng đủ dòng, nối chung GND với ESP32. Biến trở lấy 3,3 V.
 
@@ -35,8 +35,8 @@ MPU6050 dùng I2C0, địa chỉ 0x68. BH1750, INA219 và EEPROM dùng I2C1; đ�
 ## Hoạt động chính
 
 - Motor nhận PWM theo biến trở; relay đóng/ngắt tải qua tầng C1815. Mức GPIO26 HIGH ra lệnh relay ON.
-- Đèn pha trên sa bàn dùng LED 3,3 V / 3 W đấu trực tiếp qua cọc `P1` tới `GPIO25` (nếu dùng đèn 12 V/công suất lớn hơn phải qua tầng công suất/MOSFET riêng).
-- Servo MG90S bù nghiêng ngang theo tỷ lệ lệnh 1:1, tâm 90°, giới hạn lệnh 20–160°. Khi xe thẳng, mục tiêu trở về 90°. Góc cơ khí thực tế cần kiểm tra sau lắp.
+- Đèn pha là LED 3,3 V / 1 W. GPIO25 chỉ là tín hiệu PWM, không cấp công suất trực tiếp cho LED; dùng mạch giới hạn dòng và tầng transistor/MOSFET phù hợp. Nếu PCB hiện nối LED trực tiếp vào GPIO25 thì phần cứng này chưa khớp yêu cầu điện và cần sửa trước khi cấp LED.
+- Servo MG90S bù nghiêng ngang theo tỷ lệ lệnh 1:1, tâm 90°, giới hạn lệnh 20–160°. Firmware ánh xạ danh định 500–2500 µs cho 0–180°; khi xe thẳng, mục tiêu trở về 90°. Góc cơ khí thực tế cần kiểm tra sau lắp.
 - Module GPS GY-NEO6MV2 cấp nguồn `3V3`.
 - Nghiêng từ 60° liên tục 200 ms làm hệ thống khóa motor theo logic firmware.
 

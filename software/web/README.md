@@ -192,5 +192,5 @@ nhưng không hiển thị SOC/SOH giả. Nhấn Ctrl+F5 sau khi cập nhật we
 
 Kiểm tra: khi đứng yên so điện áp INA219 với đồng hồ; đối chiếu SOC trên Monitor
 và web; ngắt kết nối dữ liệu để xác nhận SOC bị ẩn và thông báo dữ liệu cũ.
-Chạy `node tests/battery_web_test.js` từ thư mục `software` để kiểm tra xử lý
-schema, firmware cũ, dữ liệu mất/cũ và SOH chưa biết.
+Thư mục host-test cũ không có trong checkout hiện tại; kiểm tra web bằng telemetry thật,
+ngắt kết nối để xác nhận dữ liệu cũ bị ?n, và kiểm tra SOC/SOH chưa biết.
