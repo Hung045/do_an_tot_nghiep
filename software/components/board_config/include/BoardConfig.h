@@ -55,7 +55,7 @@
 #define DEMO_BH1750_ADDRESS          0x23
 #define DEMO_MPU6050_ADDRESS         0x68
 #define DEMO_INA219_ADDRESS          0x40
-#define DEMO_AT24C256_ADDRESS        0x50
+#define DEMO_AT24C512_ADDRESS        0x50
 
 // R100 = 100 mOhm. 3.2 A produces 320 mV; INA219 PGA set to +/-320 mV.
 // Measurement scaling only: this does not limit motor current.
@@ -68,9 +68,9 @@
 // 35 means a new sample contributes 35%; a zero-current sample resets at once.
 #define DEMO_INA219_CURRENT_FILTER_PERCENT 35
 
-#define DEMO_AT24C256_CAPACITY_BYTES     32768
-#define DEMO_AT24C256_PAGE_SIZE_BYTES    64
-#define DEMO_AT24C256_ADDRESS_BYTES      2
+#define DEMO_AT24C512_CAPACITY_BYTES     65536U
+#define DEMO_AT24C512_PAGE_SIZE_BYTES    128U
+#define DEMO_AT24C512_ADDRESS_BYTES      2U
 
 #define DEMO_BATTERY_SERIES_CELLS        3
 #define DEMO_BATTERY_EMPTY_MILLIVOLTS    9600

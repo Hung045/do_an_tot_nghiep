@@ -25,7 +25,7 @@ software/
     ├── headlight_controller/    Headlight brightness and adaptive MG90S steering
     ├── power_monitor/           INA219 register driver and configurable shunt calibration
     ├── gps_tracker/             NEO-6M UART/NMEA RMC+GGA reader
-    ├── data_logger/             AT24C256 CRC-protected circular telemetry log
+    ├── data_logger/             AT24C512N CRC-protected circular telemetry log
     ├── telemetry_link/          Wi-Fi and MQTT telemetry/event publishing
     └── project_types/            Shared telemetry and event data types
 ```
@@ -83,7 +83,7 @@ LR7843 output appearing near supply voltage at low duty. Compare settled
 10%, 20%, and 30% duty readings and motor response; a DC meter does not
 verify waveform quality. This shared frequency also applies to the headlight
 driver when it is initialized. The current main integrates motor control,
-MPU6050 crash detection, GPS, AT24C256 logging, INA219 power measurement,
+MPU6050 crash detection, GPS, AT24C512N logging, INA219 power measurement,
 headlight output, Wi-Fi, MQTT, and the local web dashboard.
 
 `main/main.cpp` starts with relay OFF and PWM zero. Return throttle to 0-2%
@@ -231,7 +231,7 @@ Do not publish sdkconfig or passwords.
 | `headlight_controller` | `HeadlightController.cpp` | Tune soft-start and adaptive brightness curve |
 | `power_monitor` | `PowerMonitor.cpp` | Confirm module address/shunt calibration; calibrate battery state-of-charge model |
 | `gps_tracker` | `GpsTracker.cpp` | Test UART2 wiring and NMEA fixes outdoors; validate stale-fix handling |
-| `data_logger` | `FlightRecorder.cpp`, `DataLogger.cpp` | JNL3 history/events/PRE, CSV export, verified page writes and legacy reads |
+| `data_logger` | `FlightRecorder.cpp`, `DataLogger.cpp` | JNL3 sample/event rings, CSV export, verified page writes and legacy reads |
 | `telemetry_link` | `TelemetryLink.cpp` | Configure a private broker if needed; verify topic/payload and reconnect behavior |
 
 Keep motor cut-off local and independent of Wi-Fi. Initialize buses through
@@ -253,12 +253,12 @@ actual board and modules before wiring.
 | MG90S positional servo signal | GPIO27 (LEDC timer 2/channel 2, 50 Hz) |
 | MPU6050 SDA | GPIO21 |
 | MPU6050 SCL | GPIO22 |
-| BH1750 + AT24C256 + INA219 SDA (I2C1) | GPIO18 |
-| BH1750 + AT24C256 + INA219 SCL (I2C1) | GPIO19 |
+| BH1750 + AT24C512N + INA219 SDA (I2C1) | GPIO18 |
+| BH1750 + AT24C512N + INA219 SCL (I2C1) | GPIO19 |
 | NEO-6M TX → ESP32 RX | GPIO16 / UART2 |
 | NEO-6M RX ← ESP32 TX | GPIO17 / UART2 |
 
-MPU6050 alone uses I2C0 on GPIO21/22. BH1750, INA219 and AT24C256 share
+MPU6050 alone uses I2C0 on GPIO21/22. BH1750, INA219 and AT24C512N share
 I2C1 on GPIO18/19. Both buses run at 100 kHz and have independent mutexes.
 Before flashing this pin-map change, turn power off and move the auxiliary
 modules' SDA/SCL wires from GPIO21/22 to GPIO18/19. Do not bridge the buses.
@@ -266,10 +266,13 @@ Keep a common ground and suitable pull-ups to 3.3 V on each bus; account for
 pull-ups already fitted to modules. ESP32 internal pull-ups alone may be too weak.
 
 Default I2C addresses in `BoardConfig.h` assume MPU6050 AD0 low (0x68), INA219
-A0/A1 strapped for 0x40, and AT24C256 A0-A2 grounded (0x50); verify the actual
+A0/A1 strapped for 0x40, and AT24C512N A0/A1 grounded (0x50); verify the actual
 module straps before wiring. BH1750 is probed at 0x23 and then 0x5C.
-AT24C256 uses 32 KiB capacity, 64-byte pages, and
-a 16-bit memory address. Do not run its I2C pull-ups at 5 V on the ESP32 bus.
+AT24C512N uses 64 KiB capacity, 128-byte pages, and a 16-bit memory address.
+Pin 3 is NC on AT24C512N. The flight recorder keeps the startup, event and
+marker slots in place, reads existing records, and uses the rest of the chip
+for one larger sample ring. Do not run
+I2C pull-ups at 5 V on the ESP32 bus.
 
 After rewiring, test with motor load power disconnected:
 
@@ -399,9 +402,15 @@ checks. SNTP retries automatically and restarts after a new Wi-Fi IP event.
 This logging does not block vehicle control or invent missing timestamps.
 
 The JNL3 flight recorder stores 64-byte CRC-protected records with read-back
-verification: 315 periodic history slots (~26 min 15 s at one sample per 5 s), 5 dedicated startup slots, 128 event slots, 63
-pre-incident slots (~5 min 15 s at one sample per 5 s) and one persistent protection marker. INA219 sampling and SOC integration remain at 1 Hz; periodic EEPROM samples are written every 5 s. The first MPU
-loss, crash or latched fault freezes PRE across resets until explicitly re-armed.
+verification: 890 unique periodic sample slots (~74 min 10 s at one sample per
+5 s), 5 dedicated startup slots, 128 event slots and one persistent protection
+marker. The sample ring spans unused physical ranges to preserve the existing
+startup, event and marker addresses. INA219 sampling and SOC integration remain
+at 1 Hz; periodic EEPROM samples are written once every 5 s. Older firmware
+stored each sample twice; the exporter collapses those legacy duplicates while
+keeping samples that only remain in the older PRE region. The first MPU loss,
+crash or latched fault freezes the sample ring across resets until explicitly
+re-armed. Periodic samples stop while frozen; event records can still be saved.
 BOOT records identify sessions/reset causes; FIRST_FIX records the first valid GPS
 position. Control transitions use a separate event queue. GPS retains last known
 position with age and validity; it never substitutes 0,0 for a missing fix.
@@ -416,7 +425,7 @@ without STARTUP entries show placeholders. Periodic/event ring wrap cannot erase
 them; the sixth session replaces the oldest snapshot.
 
 Type `eeprom dump` then Enter in Monitor to read CSV; type `eeprom arm` only
-after exporting the protected incident to allow PRE to be overwritten again.
+after exporting the protected sample history to allow the ring to be overwritten again.
 See [the field list, memory map and export guide](docs/eeprom_journal.md).
 `python tools/export_eeprom.py monitor.txt -o eeprom.csv` extracts saved Monitor
 output into a CSV with decoded states/flags. Existing TLM1 records can be dumped

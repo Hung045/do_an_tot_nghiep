@@ -87,7 +87,22 @@ def extract(text):
         except (ValueError, TypeError, OverflowError, OSError):
             pass
         records[(session, seq, row["region"], slot)] = row
-    return [records[key] for key in sorted(records)]
+
+    # Older recorder firmware wrote every periodic sample into both the main
+    # sample ring and PRE history. Keep one copy per session/sequence in
+    # exports, while retaining samples that only remain in the PRE area.
+    # Event and startup records are never collapsed here.
+    exported = {}
+    for key in sorted(records):
+        row = records[key]
+        if row.get("kind") == "SAMPLE":
+            output_key = (key[0], key[1], "SAMPLE")
+            if output_key in exported:
+                continue
+        else:
+            output_key = key
+        exported[output_key] = row
+    return [exported[key] for key in sorted(exported)]
 
 
 def reset_description(value):
