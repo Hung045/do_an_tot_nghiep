@@ -37,15 +37,17 @@ there are no separate example projects or motor-only test modes.
 
 ## Current main: integrated vehicle test
 
-The application now has four FreeRTOS tasks (priorities below are application
-priorities; ESP-IDF also runs its own Wi-Fi/MQTT tasks):
+The application uses the following FreeRTOS tasks. ESP-IDF also runs its own
+Wi-Fi/MQTT tasks.
 
 | Task | Work | Timing / priority |
 | --- | --- | --- |
 | `vehicle_control` | MPU6050, throttle, safety lock, motor PWM/relay and MG90S | target 20 ms / 5 |
 | `vehicle_light` | BH1750 and headlight, including fault blinking | 100 ms delay between updates / 4 |
-| `vehicle_telemetry` | GPS, INA219, EEPROM and Monitor logs | GPS polled between snapshots (normally 100 ms); snapshot every second / 3 |
+| `vehicle_telemetry` | GPS, telemetry assembly and Monitor logs | receives snapshots every 200 ms or on state change; waits up to 100 ms between GPS polls when idle; Monitor about 1 s / 3 |
+| `vehicle_storage` | INA219/SOC and EEPROM journal | INA219/SOC about 1 s; periodic EEPROM sample about 5 s; events queued separately / 2 |
 | `vehicle_network` | Wi-Fi startup and MQTT publishing | waits for queued snapshots / 2 |
+| `journal_console` | Serial battery and EEPROM commands | handles commands as they arrive / 1 |
 
 Network writes run only in `vehicle_network`. A one-element queue replaces
 pending periodic telemetry with the latest sample. Frames older than 1.5 s are
@@ -149,14 +151,20 @@ over MQTT. Configure its Wi-Fi SSID, password, and broker URI with
 **ESP-IDF: SDK Configuration editor (menuconfig)** under **Vehicle telemetry**.
 The local `sdkconfig` may contain the Wi-Fi password and must not be committed.
 TelemetryLink initializes NVS before Wi-Fi and reports failures without
-automatically erasing stored data. The current main uses CONFIG_DEMO_MQTT_BROKER_URI from menuconfig. An empty
-URI tests Wi-Fi only; a nonempty URI starts MQTT after obtaining an IP.
-While connected, main publishes motor telemetry once per second on
-`vehicle/motor`, using the same snapshot as the Monitor log:
-`uptime_ms`, `phase`, `raw`, `throttle_pct`, `filtered_pct`, `pwm_pct`,
-and `relay_cmd` (boolean command, not physical contact feedback).
-System measurements and module availability are published on
-`vehicle/telemetry`; unavailable measurements use JSON `null`.
+automatically erasing stored data. MQTT starts after Wi-Fi obtains an IP if
+`CONFIG_DEMO_MQTT_BROKER_URI` is set. For the local Mosquitto setup, use
+`mqtt://<broker-LAN-IP>:1883` in firmware and rebuild and flash after changing
+the address. The browser subscribes via `ws://<dashboard-host>:9001`.
+The local dashboard and WebSocket listener use the same host. See
+[dashboard setup](web/README.md) for the HTTP server and broker listeners.
+
+The control task creates a live snapshot about every 200 ms (5 Hz) and
+immediately on a state change. The network task uses queued snapshots to
+publish motor state on `vehicle/motor` and sensor data on `vehicle/telemetry`.
+The Monitor prints about once per second, and the INA219/SOC data can be
+reused across several live snapshots. The motor payload includes `uptime_ms`,
+`phase`, `raw`, `throttle_pct`, `filtered_pct`, `pwm_pct`, `relay_cmd`
+(the commanded relay state) and `fault_reason`.
 Offline samples are skipped. The live motor and system streams use direct
 QoS 0 publishing so stale periodic samples do not fill the outbox. QoS 1
 events use a bounded 8192-byte outbox and may arrive after reconnect. Use
@@ -174,9 +182,9 @@ updated firmware before testing; connection alone does not verify publishing.
 Connection and reconnection run through events; the motor loop does not wait
 for an access point or IP. An empty SSID skips network startup with an error
 log and leaves the motor test running offline.
-Motor commands use `vehicle/motor`, system telemetry uses
-`vehicle/telemetry` (QoS 0), and crash events use `vehicle/event` (QoS 1).
-The dashboard subscribes to `vehicle/#`. Email alerts are not implemented.
+Motor state and system telemetry use QoS 0. Crash events use
+`vehicle/event` with QoS 1. All three publications use `retain=false`.
+The dashboard subscribes to `vehicle/#` for monitoring.
 Shared pin defaults and device settings are in
 `components/board_config/include/BoardConfig.h`.
 
@@ -250,7 +258,7 @@ actual board and modules before wiring.
 | --- | --- |
 | Throttle potentiometer wiper | GPIO33 / ADC1_CHANNEL_5 (oneshot `ADC_CHANNEL_5`) |
 | LR7843 motor driver PWM input | GPIO32 |
-| Headlight driver PWM input | GPIO25 |
+| Headlight PWM (P1) | GPIO25 |
 | C1815 relay control stage | GPIO26 (high commands relay ON) |
 | MG90S positional servo signal | GPIO27 (LEDC timer 2/channel 2, 50 Hz) |
 | MPU6050 SDA | GPIO21 |
@@ -438,13 +446,10 @@ Verify EEPROM address pins, page size and I2C voltage before first use.
 Power the potentiometer from 3.3 V and GND; never connect its wiper to 5 V.
 The throttle is on GPIO33 / ADC1_CH5. The installed motor is GA25-370; verify its
 nameplate voltage and stall current, then drive it through the LR7843 module and
-appropriately rated relay contacts. The headlight is a 3.3 V / 1 W LED. **The
-current hardware has this LED connected directly to GPIO25, as confirmed by the
-user; do not power the board in this configuration.** GPIO25 is a logic/PWM output,
-not a power output for a 1 W LED, and the LED needs current limiting. Rework the
-connection so GPIO25 controls a properly rated constant-current LED driver or
-transistor/MOSFET stage; power the LED through that stage. Never connect a motor
-or high-current load directly to an ESP32 pin. GPIO26 HIGH commands relay ON
+appropriately rated relay contacts. The current prototype connects the 3.3 V /
+1 W headlight LED directly to GPIO25 via P1. **Disconnect that LED before testing
+with power.** Use GPIO25 as the PWM input to a suitably rated current-limited
+driver, and power the LED through that driver. GPIO26 HIGH commands relay ON
 through C1815.
 
 Use the 3S pack's BMS and a charger intended for 3S Li-ion packs (12.6 V
