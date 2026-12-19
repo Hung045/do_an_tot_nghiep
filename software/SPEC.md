@@ -48,8 +48,7 @@ Nhật ký có BOOT (phiên + nguyên nhân reset), FIRST_FIX, START, chuyển t
 mất/phục hồi MPU, CRASH và FAULT. Lưu vị trí GPS gần nhất kèm tuổi/cờ hợp lệ,
 ga/PWM, nguồn, tilt/roll, lệnh servo/đèn và mã lỗi. Uptime không phải ngày giờ thực;
 JNL3 lưu thêm UTC theo giây khi đã đồng bộ NTP/GPS, Excel hiển thị UTC+7.
-Gõ `eeprom dump` + Enter trong Monitor để xem CSV; hướng dẫn đầy đủ tại
-[docs/eeprom_journal.md](docs/eeprom_journal.md). Vùng EVENT ghi vòng riêng;
+Gõ `eeprom dump` + Enter trong Monitor để xem CSV. Xem [hướng dẫn xuất EEPROM](README.md#xuất-eeprom) để lưu CSV hoặc Excel. Vùng EVENT ghi vòng riêng;
 Vòng mẫu giữ dữ liệu gần sự cố đầu tiên cho đến khi người dùng mở lại, không tự bảo vệ mọi sự cố sau đó. Khi đã đóng băng, mẫu định kỳ dừng ghi; sự kiện vẫn tiếp tục được lưu.
 
 ## 3. Kiểm thử trước khi coi là hoàn thành
@@ -87,7 +86,7 @@ Checkpoint SOC và dung lượng đo lưu trong NVS, không chiếm EEPROM nhậ
 Sau reset chỉ khôi phục SOC khi người dùng xác nhận bằng `battery resume`;
 không tự suy đoán dòng trong thời gian tắt máy. `battery test_full/test_empty`
 đo dung lượng với điểm đầu/cuối do người dùng xác nhận; dữ liệu thiếu bị loại.
-Xem `docs/battery_calibration.md`. Các giá trị này không thay thế BMS.
+Xem mục pin trong [README phần mềm](README.md#đọc-dữ-liệu-giám-sát). Các giá trị này không thay thế BMS.
 
 **Đề xuất, chưa coi là đã triển khai:**
 
