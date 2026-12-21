@@ -46,9 +46,13 @@ mở dashboard khi kết nối chung một mạng Wi-Fi/LAN.
 5. Đặt MQTT broker URI của firmware thành `mqtt://<IPv4-của-laptop>:1883`
    trong menuconfig, rồi build và flash lại để ESP32 gửi dữ liệu qua broker
    trong mạng LAN.
-6. ESP32 tạo dữ liệu trực tiếp mỗi 200 ms (5 lần/giây); Monitor vẫn in mỗi giây.
-   INA219 và EEPROM chạy ở task riêng, tối đa khoảng 1 lần/giây. Trạng thái ghi
-   EEPROM là kết quả lần ghi gần nhất, không phải xác nhận từng bản tin web.
+6. ESP32 tạo mẫu trực tiếp khoảng mỗi 200 ms (5 lần/giây) và ngay khi trạng thái
+   điều khiển đổi. `vehicle/motor` và `vehicle/telemetry` gửi ở QoS 0. Cảnh báo
+   ngã gửi qua `vehicle/event` ở QoS 1. Cả ba topic đều dùng `retain=false`.
+   Tốc độ nhận trên web phụ thuộc đường truyền. Monitor in khoảng mỗi giây.
+   INA219/SOC cập nhật khoảng mỗi giây. EEPROM ghi mẫu định kỳ mỗi 5 giây khi
+   vòng mẫu đang hoạt động, còn sự kiện đi qua hàng đợi riêng. Trạng thái ghi
+   EEPROM phản ánh kết quả lần ghi gần nhất.
    Xoay biến trở và so sánh với Monitor. Dashboard
    hiển thị ga/PWM, trạng thái relay, pha điều khiển, thời gian hoạt động và
    biểu đồ 60 mẫu telemetry gần nhất (khoảng 12 giây khi mạng ổn định).
@@ -168,8 +172,8 @@ Sau khi flash và cập nhật web, nhấn **Ctrl+F5**.
    đèn giảm sáng. Khoảng 30–60 lux giữ trạng thái trước để tránh chớp liên tục.
 6. Nghiêng trên 60° lâu hơn 200 ms: khóa an toàn, đèn nhấp nháy, servo về giữa.
    Dựng lại, trả ga về 0 và reset để chạy tiếp. Kiểm tra đèn/servo thực tế,
-   không chỉ nhìn lệnh trên web. Đèn 3 V vẫn cần nguồn/driver phù hợp riêng;
-   GPIO25 chỉ là tín hiệu điều khiển driver đèn.
+   đo trực tiếp để đối chiếu với lệnh trên web. Chỉ thử với LED công suất sau
+   khi lắp driver giới hạn dòng theo [tài liệu phần cứng](../../hardware/readme.md).
 
 ## Trạng thái INA219
 
@@ -212,5 +216,5 @@ nhưng không hiển thị SOC/SOH giả. Nhấn Ctrl+F5 sau khi cập nhật we
 
 Kiểm tra: khi đứng yên so điện áp INA219 với đồng hồ; đối chiếu SOC trên Monitor
 và web; ngắt kết nối dữ liệu để xác nhận SOC bị ẩn và thông báo dữ liệu cũ.
-Chạy `node tests/battery_web_test.js` từ thư mục `software` để kiểm tra xử lý
-schema, firmware cũ, dữ liệu mất/cũ và SOH chưa biết.
+Thư mục host-test cũ không có trong checkout hiện tại; kiểm tra web bằng telemetry thật,
+ngắt kết nối để xác nhận dữ liệu cũ bị ?n, và kiểm tra SOC/SOH chưa biết.

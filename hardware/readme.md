@@ -10,11 +10,11 @@ Mạch dùng ESP32 DOIT DevKit V1. Sơ đồ nguyên lý và PCB được thiế
 
 ## Thành phần và nguồn
 
-ESP32, biến trở tay ga, module điều khiển motor LR7843, relay 5 V qua transistor C1815, đèn LED, servo MG90S, MPU6050, BH1750, INA219, EEPROM AT24C256 và GPS NEO-6M.
+ESP32, biến trở tay ga, module điều khiển motor LR7843, relay 5 V qua transistor C1815, đèn LED 3,3 V / 1 W, servo MG90S, MPU6050, BH1750, INA219, EEPROM AT24C512N và GPS NEO-6M.
 
 Pin sử dụng là pack 18650 3S, dung lượng nhãn 10800 mAh. Firmware dùng 9,6 V và 12,6 V làm mốc thấp/cao cho ước lượng hiển thị pin. Module LM2596 hạ áp pack xuống 5 V cho các tải phù hợp; ESP32 và các module phải được cấp đúng điện áp. Servo dùng nguồn 5 V riêng đủ dòng, nối chung GND với ESP32. Biến trở lấy 3,3 V.
 
-INA219 địa chỉ 0x40, shunt R100 (100 mΩ), được cấu hình đo dòng toàn bộ mạch/pin. Đường dòng thực tế phải đi qua shunt của INA219; cấu hình phần mềm PACK không tự xác nhận cách đấu dây. INA219 chỉ đo lường, không ngắt quá dòng.
+INA219 địa chỉ 0x40, shunt R100 (100 mΩ), được cấu hình đo dòng toàn bộ mạch/pin. Trên sa bàn, dương pin nối VIN− và VIN+ nối tải. Firmware đảo dấu số đo để dòng xả hiển thị dương. Các nhánh cần đo phải đi qua shunt. INA219 chỉ đo lường, không ngắt quá dòng.
 
 ## Sơ đồ chân theo firmware
 
@@ -22,7 +22,7 @@ INA219 địa chỉ 0x40, shunt R100 (100 mΩ), được cấu hình đo dòng t
 |---|---:|
 | Tay ga (ADC1 channel 5) | 33 |
 | PWM động cơ LR7843 | 32 |
-| PWM điều khiển driver đèn | 25 |
+| PWM đèn tại P1 | 25 |
 | C1815 điều khiển relay (HIGH = relay ON) | 26 |
 | Tín hiệu servo MG90S | 27 |
 | MPU6050 SDA / SCL | 21 / 22 |
@@ -35,8 +35,8 @@ MPU6050 dùng I2C0, địa chỉ 0x68. BH1750, INA219 và EEPROM dùng I2C1; đ�
 ## Hoạt động chính
 
 - Motor nhận PWM theo biến trở; relay đóng/ngắt tải qua tầng C1815. Mức GPIO26 HIGH ra lệnh relay ON.
-- Đèn pha trên sa bàn dùng LED 3,3 V / 3 W đấu trực tiếp qua cọc `P1` tới `GPIO25` (nếu dùng đèn 12 V/công suất lớn hơn phải qua tầng công suất/MOSFET riêng).
-- Servo MG90S bù nghiêng ngang theo tỷ lệ lệnh 1:1, tâm 90°, giới hạn lệnh 20–160°. Khi xe thẳng, mục tiêu trở về 90°. Góc cơ khí thực tế cần kiểm tra sau lắp.
+- Đèn pha trên sa bàn là LED 3,3 V / 1 W nối trực tiếp vào GPIO25 qua P1. Tháo LED khỏi kết nối trực tiếp trước khi cấp nguồn thử. Khi cần chạy đèn công suất, dùng GPIO25 làm tín hiệu PWM cho driver giới hạn dòng và cấp nguồn LED qua driver.
+- Servo MG90S bù nghiêng ngang theo tỷ lệ lệnh 1:1, tâm 90°, giới hạn lệnh 20–160°. Firmware ánh xạ danh định 500–2500 µs cho 0–180°; khi xe thẳng, mục tiêu trở về 90°. Góc cơ khí thực tế cần kiểm tra sau lắp.
 - Module GPS GY-NEO6MV2 cấp nguồn `3V3`.
 - Nghiêng từ 60° liên tục 200 ms làm hệ thống khóa motor theo logic firmware.
 

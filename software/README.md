@@ -37,15 +37,17 @@ there are no separate example projects or motor-only test modes.
 
 ## Current main: integrated vehicle test
 
-The application now has four FreeRTOS tasks (priorities below are application
-priorities; ESP-IDF also runs its own Wi-Fi/MQTT tasks):
+The application uses the following FreeRTOS tasks. ESP-IDF also runs its own
+Wi-Fi/MQTT tasks.
 
 | Task | Work | Timing / priority |
 | --- | --- | --- |
 | `vehicle_control` | MPU6050, throttle, safety lock, motor PWM/relay and MG90S | target 20 ms / 5 |
 | `vehicle_light` | BH1750 and headlight, including fault blinking | 100 ms delay between updates / 4 |
-| `vehicle_telemetry` | GPS, INA219, EEPROM and Monitor logs | GPS polled between snapshots (normally 100 ms); snapshot every second / 3 |
+| `vehicle_telemetry` | GPS, telemetry assembly and Monitor logs | receives snapshots every 200 ms or on state change; waits up to 100 ms between GPS polls when idle; Monitor about 1 s / 3 |
+| `vehicle_storage` | INA219/SOC and EEPROM journal | INA219/SOC about 1 s; periodic EEPROM sample about 5 s; events queued separately / 2 |
 | `vehicle_network` | Wi-Fi startup and MQTT publishing | waits for queued snapshots / 2 |
+| `journal_console` | Serial battery and EEPROM commands | handles commands as they arrive / 1 |
 
 Network writes run only in `vehicle_network`. A one-element queue replaces
 pending periodic telemetry with the latest sample. Frames older than 1.5 s are
@@ -103,7 +105,8 @@ The startup lock, 5% start threshold and relay settling delay still apply.
 Returning to 0-2% sets PWM zero before opening the relay and returns directly
 to READY. Startup/reset also requires only one valid low-throttle sample.
 ADC or output-command errors latch a stop until reset, retrying both stop
-commands. The control loop runs every 20 ms. Relay control is active-low.
+commands. The control loop runs every 20 ms. GPIO26 is driven HIGH to command
+the relay ON through the C1815 stage; LOW commands it OFF.
 There is no 200 ms stop debounce; response is subject to sampling/scheduling
 latency. ADC faults latch a safety stop. Successful stop commands log immediately.
 Every 1 second, it logs throttle percent,
@@ -111,8 +114,9 @@ alongside the relay and PWM commands and
 LOCKED/READY/RELAY_WAIT/RUNNING/FAULT_LOCKED state.
 Command values are not physical feedback from the relay contacts or PWM pin.
 Live motor, MPU and lighting snapshots are queued every 200 ms (5 Hz), plus
-control-state changes. A separate low-priority storage task reads INA219 and
-writes periodic EEPROM records about once per second, plus queued events; its I2C waits do not block live telemetry.
+control-state changes. A separate low-priority storage task reads INA219 once
+per second and writes periodic EEPROM records once every 5 seconds, plus queued
+events; its I2C waits do not block live telemetry.
 Power readings older than 2.5 seconds are invalidated. EEPROM write status is
 the latest completed write result, not an acknowledgement of each live frame.
 Storage and network queues each retain only the newest pending sample.
@@ -147,14 +151,20 @@ over MQTT. Configure its Wi-Fi SSID, password, and broker URI with
 **ESP-IDF: SDK Configuration editor (menuconfig)** under **Vehicle telemetry**.
 The local `sdkconfig` may contain the Wi-Fi password and must not be committed.
 TelemetryLink initializes NVS before Wi-Fi and reports failures without
-automatically erasing stored data. The current main uses CONFIG_DEMO_MQTT_BROKER_URI from menuconfig. An empty
-URI tests Wi-Fi only; a nonempty URI starts MQTT after obtaining an IP.
-While connected, main publishes motor telemetry once per second on
-`vehicle/motor`, using the same snapshot as the Monitor log:
-`uptime_ms`, `phase`, `raw`, `throttle_pct`, `filtered_pct`, `pwm_pct`,
-and `relay_cmd` (boolean command, not physical contact feedback).
-System measurements and module availability are published on
-`vehicle/telemetry`; unavailable measurements use JSON `null`.
+automatically erasing stored data. MQTT starts after Wi-Fi obtains an IP if
+`CONFIG_DEMO_MQTT_BROKER_URI` is set. For the local Mosquitto setup, use
+`mqtt://<broker-LAN-IP>:1883` in firmware and rebuild and flash after changing
+the address. The browser subscribes via `ws://<dashboard-host>:9001`.
+The local dashboard and WebSocket listener use the same host. See
+[dashboard setup](web/README.md) for the HTTP server and broker listeners.
+
+The control task creates a live snapshot about every 200 ms (5 Hz) and
+immediately on a state change. The network task uses queued snapshots to
+publish motor state on `vehicle/motor` and sensor data on `vehicle/telemetry`.
+The Monitor prints about once per second, and the INA219/SOC data can be
+reused across several live snapshots. The motor payload includes `uptime_ms`,
+`phase`, `raw`, `throttle_pct`, `filtered_pct`, `pwm_pct`, `relay_cmd`
+(the commanded relay state) and `fault_reason`.
 Offline samples are skipped. The live motor and system streams use direct
 QoS 0 publishing so stale periodic samples do not fill the outbox. QoS 1
 events use a bounded 8192-byte outbox and may arrive after reconnect. Use
@@ -172,9 +182,9 @@ updated firmware before testing; connection alone does not verify publishing.
 Connection and reconnection run through events; the motor loop does not wait
 for an access point or IP. An empty SSID skips network startup with an error
 log and leaves the motor test running offline.
-Motor commands use `vehicle/motor`, system telemetry uses
-`vehicle/telemetry` (QoS 0), and crash events use `vehicle/event` (QoS 1).
-The dashboard subscribes to `vehicle/#`. Email alerts are not implemented.
+Motor state and system telemetry use QoS 0. Crash events use
+`vehicle/event` with QoS 1. All three publications use `retain=false`.
+The dashboard subscribes to `vehicle/#` for monitoring.
 Shared pin defaults and device settings are in
 `components/board_config/include/BoardConfig.h`.
 
@@ -248,7 +258,7 @@ actual board and modules before wiring.
 | --- | --- |
 | Throttle potentiometer wiper | GPIO33 / ADC1_CHANNEL_5 (oneshot `ADC_CHANNEL_5`) |
 | LR7843 motor driver PWM input | GPIO32 |
-| Headlight driver PWM input | GPIO25 |
+| Headlight PWM (P1) | GPIO25 |
 | C1815 relay control stage | GPIO26 (high commands relay ON) |
 | MG90S positional servo signal | GPIO27 (LEDC timer 2/channel 2, 50 Hz) |
 | MPU6050 SDA | GPIO21 |
@@ -322,8 +332,9 @@ INA219 initialization and each sample's validity are separate. Monitor prints
 MQTT keeps `power_available` for initialization and adds `power_valid` for the
 current sample; invalid voltage/current are JSON `null`. The JNL3 journal stores explicit unknown sentinels and validity flags. Legacy
 records remain readable but historical zero records cannot retrospectively be classified.
-The native test `python tests/power_host_test.py [path-to-g++]` checks init/read
-failures, valid zero readings, signed current and recovery with fake I2C.
+The current repository does not include the earlier native host-test directory.
+Use an ESP-IDF build and the staged hardware checks in this guide to verify I2C,
+sensor validity, current sign and recovery.
 
 ### Battery SOC / SOH
 
@@ -387,9 +398,9 @@ Battery estimates are not stored in the journal and do not control the motor or
 replace the BMS. See [TI's battery gauging comparison](https://www.ti.com/lit/an/sluaar3/sluaar3.pdf)
 for the limits of voltage estimation and charge integration.
 
-Host checks: `python tests/battery_host_test.py [path-to-g++]`,
-`python tests/battery_telemetry_host_test.py [path-to-g++]`, and
-`node tests/battery_web_test.js` (no npm dependencies).
+The earlier host-test directory is not present in this checkout. The battery
+command workflow and bench procedure are documented in
+[`docs/battery_calibration.md`](docs/battery_calibration.md).
 
 JNL3 adds UTC seconds from NTP/GPS in reserved bytes 56-59 without increasing record size. Older JNL2/TLM1 records remain readable with unknown UTC. Excel/CSV exports show only time (Vietnam UTC+7); raw UTC is kept internally in EEPROM. Unsynchronized timestamps are blank.
 
@@ -433,11 +444,13 @@ as LEGACY until overwritten by new logging; initialization does not erase them.
 Verify EEPROM address pins, page size and I2C voltage before first use.
 
 Power the potentiometer from 3.3 V and GND; never connect its wiper to 5 V.
-The throttle is on GPIO33 / ADC1_CH5. Drive the JGA45-370 motor (12 V, marked 1364 rpm) through the
-LR7843 MOSFET module and the relay's appropriately rated contacts; the current bench prototype connects a 3.3 V / 3 W headlight LED directly to `P1` (`GPIO25`), while a
-12 V headlight LED still requires a suitable current-limited driver and MOSFET module.
-Never connect motor or high-current loads directly to ESP32 pins. Check relay active
-polarity and update `DEMO_RELAY_ACTIVE_LEVEL` if necessary.
+The throttle is on GPIO33 / ADC1_CH5. The installed motor is GA25-370; verify its
+nameplate voltage and stall current, then drive it through the LR7843 module and
+appropriately rated relay contacts. The current prototype connects the 3.3 V /
+1 W headlight LED directly to GPIO25 via P1. **Disconnect that LED before testing
+with power.** Use GPIO25 as the PWM input to a suitably rated current-limited
+driver, and power the LED through that driver. GPIO26 HIGH commands relay ON
+through C1815.
 
 Use the 3S pack's BMS and a charger intended for 3S Li-ion packs (12.6 V
 termination). Fuse the battery output near the pack. The LM2596 is for the
@@ -445,9 +458,8 @@ low-voltage electronics supply, not for powering the motor or headlight.
 
 ## Adaptive headlight with MG90S
 
-For an ESP32 + MG90S-only test on GPIO27, open the independent
-[`mg90s_test`](mg90s_test/README.md) project. It repeats 90/60/90/120/90-degree
-commands, holding each for 4 seconds and logging pulse widths.
+The separate MG90S-only test project is not included in this checkout. The
+integrated servo uses GPIO27; the safe bench check is described below.
 
 Use a positional MG90S, not a continuous-rotation servo. The implementation lives
 in `components/headlight_controller/AdaptiveServo.cpp`; the control task updates
@@ -505,9 +517,8 @@ affects this estimate; it does not predict a bend before the vehicle leans, and
 one horizontal servo does not also correct beam roll. Dynamic vehicle use needs
 validated orientation estimation and optical/mechanical calibration.
 
-Run `python tests/adaptive_servo_host_test.py [path-to-g++]` to check pulse setup,
-limits, smoothing, failure behavior, signed roll and the existing crash threshold
-using mocked hardware. Physical servo travel and supply stability need bench tests.
+The earlier host-test directory is not present in this checkout. Physical servo
+travel, direction, centering and supply stability require the bench test below.
 
 ## Build in VS Code
 
@@ -521,16 +532,15 @@ and age rather than all UART diagnostics. A GGA quality of zero or an RMC void s
 fix, and fixes expire after 5 seconds without a valid position update. GGA's
 satellite count reports satellites used in the fix, not all satellites visible.
 
-Host regression checks (no hardware): `python tests/gps_host_test.py`, with a
-native `g++` on PATH, or pass its executable path as the first argument. This
-compiles the actual GPS driver with a fake UART/clock to exercise fragmented
-NMEA, checksum errors, no-fix reports, stale data, UART failures and recovery.
-It does not validate the physical GPS, power supply or antenna.
+The earlier host-test directory is not present in this checkout. Validate GPS
+UART wiring, NMEA validity, stale-fix expiry and outdoor fix acquisition using
+the Monitor diagnostics; this does not replace an antenna or reception test.
 
 1. Open this `software` directory as the ESP-IDF project (not the repository
    parent directory).
 2. Use ESP-IDF 5.5.5 and select target `esp32`. `sdkconfig.defaults` selects
-   this target for a fresh build.
+   this target and 4 MB flash for a fresh build; the connected ESP32 flash was
+   detected as 4 MB, so rebuild after this setting changes the image header.
 3. Run **ESP-IDF: Build your project**.
 4. Connect the hardware, keep the driven wheel raised, then flash and monitor.
 
@@ -540,7 +550,7 @@ intentionally not shared. Each collaborator generates their own build and
 
 ## Safety and known limitations
 
-### Sensor failure handling and regression checks
+### Sensor failure handling and checks
 
 - Total tilt is 0..180 degrees, including an upside-down MPU. Tilt >=60 degrees
   must persist for 200 ms; a failed read breaks that confirmation interval.
@@ -570,16 +580,9 @@ intentionally not shared. Each collaborator generates their own build and
   Legacy TLM1 byte 29 is still decoded for old records. The new writer uses a
   distinct magic and layout; old firmware cannot decode JNL3. Power loss before
   a queued event is committed can still lose that event.
-- `tests/flight_recorder_host_test.py` checks JNL3 packing, ring wrap, protected
-  history, sessions, interrupted marker recovery, CRC and legacy decoding.
-
-Run `python tests/sensor_recovery_host_test.py path-to-native-g++` for BH1750
-failure/recovery and EEPROM crash persistence through restart/write failure.
-`tests/adaptive_servo_host_test.py` also covers inverted orientation and interrupted
-crash confirmation. These tests mock hardware; they do not replace bench tests.
-`tests/mpu_health_host_test.py` covers transient faults, recovery confirmation,
-deadline and clock wrap; `tests/board_i2c_host_test.py` covers handle reuse,
-bus isolation, timeout conversion and cooldown. Both take a native g++ path.
+The earlier host-test directory is not present in this checkout. I2C failure
+recovery, EEPROM persistence and protected-history behavior therefore need to be
+verified on hardware using the documented Monitor commands and exported logs.
 
 After flashing, look for `I2C0 new master driver` / `I2C1 new master driver`.
 With motor power disconnected, test startup and repeated Wi-Fi reconnects.

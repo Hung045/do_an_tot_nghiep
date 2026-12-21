@@ -16,7 +16,7 @@ static_assert(DEMO_THROTTLE_ADC_MIN >= 0 &&
 
 esp_err_t MotorController::initialize()
 {
-    // Preload the inactive level before enabling output (especially active-low).
+    // Preload the configured inactive level before enabling the relay output.
     esp_err_t err = setMotorPowerEnabled(false);
     if (err != ESP_OK) {
         return err;
