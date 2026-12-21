@@ -133,7 +133,7 @@ esp_err_t HeadlightController::readAmbientLux(float *luxOut)
     return err;
 }
 
-esp_err_t HeadlightController::updateAutoHeadlight(bool isFault, float *luxOut, uint32_t *dutyOut)
+esp_err_t HeadlightController::updateAutoHeadlight(bool isFault, float &lux, uint32_t &duty)
 {
     const TickType_t now = xTaskGetTickCount();
 
@@ -150,9 +150,7 @@ esp_err_t HeadlightController::updateAutoHeadlight(bool isFault, float *luxOut, 
         }
     }
 
-    if (luxOut != nullptr) {
-        *luxOut = sLastValidLux;
-    }
+    lux = sLastValidLux;
 
     if (isFault) {
         blinkTickCount_++;
@@ -161,7 +159,7 @@ esp_err_t HeadlightController::updateAutoHeadlight(bool isFault, float *luxOut, 
             blinkPhaseOn_ = !blinkPhaseOn_;
         }
         currentDuty_ = blinkPhaseOn_ ? 100U : 0U;
-        if (dutyOut != nullptr) *dutyOut = currentDuty_;
+        duty = currentDuty_;
         return setBrightnessPercent(currentDuty_);
     }
 
@@ -187,6 +185,6 @@ esp_err_t HeadlightController::updateAutoHeadlight(bool isFault, float *luxOut, 
         currentDuty_ -= (currentDuty_ - targetDuty > 5U) ? 5U : (currentDuty_ - targetDuty);
     }
 
-    if (dutyOut != nullptr) *dutyOut = currentDuty_;
+    duty = currentDuty_;
     return setBrightnessPercent(currentDuty_);
 }
