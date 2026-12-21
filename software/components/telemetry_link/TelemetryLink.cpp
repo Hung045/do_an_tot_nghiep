@@ -20,19 +20,6 @@ constexpr char kTelemetryTopic[] = "vehicle/telemetry";
 constexpr char kMotorTopic[] = "vehicle/motor";
 constexpr char kEventTopic[] = "vehicle/event";
 
-const char *eventName(VehicleEvent event)
-{
-    switch (event) {
-    case VehicleEvent::CrashDetected:
-        return "crash_detected";
-    case VehicleEvent::PowerWarning:
-        return "power_warning";
-    case VehicleEvent::SensorFault:
-        return "sensor_fault";
-    }
-    return nullptr;
-}
-
 void formatCoordinate(double coordinate, bool valid, char *output, size_t outputSize)
 {
     if (valid) {
@@ -275,16 +262,11 @@ esp_err_t TelemetryLink::publishTelemetry(const TelemetryRecord &record,
     return ESP_OK;
 }
 
-esp_err_t TelemetryLink::publishEvent(VehicleEvent event, const GpsFix &fix)
+esp_err_t TelemetryLink::publishCrashEvent(const GpsFix &fix)
 {
     const esp_mqtt_client_handle_t client = mqttClient_.load();
     if (client == nullptr || !mqttStarted_.load()) {
         return ESP_ERR_INVALID_STATE;
-    }
-
-    const char *name = eventName(event);
-    if (name == nullptr) {
-        return ESP_ERR_INVALID_ARG;
     }
 
     char payload[192] = {};
@@ -295,9 +277,8 @@ esp_err_t TelemetryLink::publishEvent(VehicleEvent event, const GpsFix &fix)
     const int payloadLength = std::snprintf(
         payload,
         sizeof(payload),
-        "{\"event\":\"%s\",\"gps_valid\":%s,"
+        "{\"event\":\"crash_detected\",\"gps_valid\":%s,"
         "\"latitude_deg\":%s,\"longitude_deg\":%s}",
-        name,
         fix.valid ? "true" : "false",
         latitude,
         longitude);
