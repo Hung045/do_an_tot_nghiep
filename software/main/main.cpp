@@ -10,7 +10,6 @@
 #include "BoardConfig.h"
 #include "CrashDetector.h"
 #include "MpuHealth.h"
-#include "DataLogger.h"
 #include "FlightRecorder.h"
 #include "GpsTracker.h"
 #include "HeadlightController.h"
@@ -162,7 +161,7 @@ void networkTask(void *)
         // Remove it only after MQTT accepts it into its bounded QoS 1 outbox.
         GpsFix eventFix = {};
         if (xQueuePeek(crashQueue, &eventFix, 0) == pdPASS &&
-            telemetry.publishEvent(VehicleEvent::CrashDetected, eventFix) == ESP_OK) {
+            telemetry.publishCrashEvent(eventFix) == ESP_OK) {
             xQueueReceive(crashQueue, &eventFix, 0);
         }
         if (!received) continue;
@@ -210,7 +209,7 @@ void headlightTask(void *)
         reading.ambientLux = -1.0F;
         reading.faultBlink = safetyFault.load();
         const esp_err_t lightErr = headlight.updateAutoHeadlight(
-            reading.faultBlink, &reading.ambientLux, &reading.duty);
+            reading.faultBlink, reading.ambientLux, reading.duty);
         reading.outputValid = lightErr == ESP_OK;
         reading.sampledAt = xTaskGetTickCount();
         if (lightErr != ESP_OK && lightErr != previousError) {

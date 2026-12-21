@@ -33,12 +33,12 @@ button, meter { font: inherit; }
 }
 
 .topbar, .brand, .connection-badge, .page-heading, .metric-heading,
-.panel-heading, .chart-footer, .chart-legend, footer {
+.panel-heading, .chart-legend, footer {
   display: flex;
   align-items: center;
 }
 
-.topbar, .page-heading, .panel-heading, .chart-footer, footer {
+.topbar, .page-heading, .panel-heading, footer {
   justify-content: space-between;
 }
 
@@ -183,11 +183,9 @@ meter::-webkit-meter-optimum-value { border-radius: 8px; background: var(--teal)
 meter::-moz-meter-bar { border-radius: 8px; background: var(--teal); }
 
 .panel { padding: 19px 20px; }
-.chart-panel { margin-top: 15px; }
 .panel-heading { gap: 16px; }
 .panel-heading .eyebrow { margin-bottom: 5px; font-size: .58rem; }
 .panel-heading h2 { margin: 0; font-size: 1rem; font-weight: 650; }
-.chart-window { color: var(--muted); font-size: .72rem; }
 .chart-wrap { width: 100%; margin-top: 18px; }
 .chart-wrap svg { display: block; width: 100%; height: auto; overflow: visible; }
 .chart-grid { stroke: #26354a; stroke-dasharray: 3 6; stroke-width: 1; }
@@ -195,7 +193,6 @@ meter::-moz-meter-bar { border-radius: 8px; background: var(--teal); }
 .chart-line { fill: none; stroke-linecap: round; stroke-linejoin: round; stroke-width: 2.5; }
 .throttle-line { stroke: var(--teal); }
 .pwm-line { stroke: var(--blue); }
-.chart-footer { margin-top: 10px; }
 .chart-legend { gap: 18px; color: #b3c0d0; font-size: .72rem; }
 .chart-legend span { display: flex; align-items: center; gap: 7px; }
 .legend-dot { width: 8px; height: 8px; }
@@ -272,8 +269,7 @@ body[data-phase="RUNNING"] #phase { color: var(--teal); }
 .technical-chart { min-width: 0; padding-top: 14px; }
 .nested-payload { margin-top: 18px; padding-top: 15px; border-top: 1px solid var(--border); }
 
-.bottom-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 13px; margin-top: 15px; }
-.system-panel, .payload-panel { min-width: 0; }
+.payload-panel { min-width: 0; }
 .device-list { margin: 14px 0 0; }
 .device-list div {
   display: flex;
@@ -354,10 +350,8 @@ footer {
   .phase-value { font-size: 1.15rem; }
   .metric-heading h2 { font-size: .74rem; }
   .metric-footnote { font-size: .62rem; }
-  .bottom-grid { grid-template-columns: 1fr; }
   .panel { padding: 16px 14px; }
   .gps-map { height: 310px; }
-  .chart-window { font-size: .64rem; }
   .chart-legend { gap: 12px; }
   .event-summary-details { flex-direction: column; gap: 7px; }
   footer { flex-direction: column; align-items: flex-start; }

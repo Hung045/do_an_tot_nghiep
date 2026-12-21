@@ -3,7 +3,12 @@
 const MAX_SAMPLES = 60;
 const STALE_AFTER_SECONDS = 5;
 const VALID_PHASES = ["LOCKED", "READY", "RELAY_WAIT", "RUNNING", "SENSOR_WAIT", "FAULT_LOCKED"];
-const VALID_EVENTS = ["crash_detected", "power_warning", "sensor_fault"];
+const EVENT_LABELS = {
+  crash_detected: "Phát hiện xe ngã",
+  power_warning: "Cảnh báo nguồn",
+  sensor_fault: "Lỗi cảm biến"
+};
+const VALID_EVENTS = Object.keys(EVENT_LABELS);
 const PHASE_LABELS = {
   LOCKED: "Chờ về ga 0", READY: "Sẵn sàng", RELAY_WAIT: "Chuẩn bị chạy",
   RUNNING: "Đang chạy", SENSOR_WAIT: "Chờ MPU phục hồi", FAULT_LOCKED: "Khóa an toàn"
@@ -428,14 +433,10 @@ function validateEvent(data) {
 }
 
 function renderEvent(data) {
-  const labels = {
-    crash_detected: "Phát hiện xe ngã",
-    power_warning: "Cảnh báo nguồn",
-    sensor_fault: "Lỗi cảm biến"
-  };
+  const label = EVENT_LABELS[data.event];
   lastEvent = data;
   document.getElementById("event-panel").classList.add("has-event");
-  show("event-status", labels[data.event]);
+  show("event-status", label);
   show("event-location", data.gps_valid
     ? `${data.latitude_deg.toFixed(6)}, ${data.longitude_deg.toFixed(6)}`
     : "Chưa có vị trí GPS hợp lệ");
@@ -451,7 +452,7 @@ function renderEvent(data) {
     : "; chưa có vị trí GPS hợp lệ";
   const level = data.event === "crash_detected" || data.event === "sensor_fault"
     ? "danger" : "warning";
-  setAlert(`${labels[data.event]}${location}.`, level);
+  setAlert(`${label}${location}.`, level);
 }
 
 initializeMap();

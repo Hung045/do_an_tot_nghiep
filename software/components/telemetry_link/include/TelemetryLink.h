@@ -1,7 +1,6 @@
 #pragma once
 
 #include <atomic>
-#include <stdbool.h>
 
 #include "ProjectTypes.h"
 #include "GpsDiagnostics.h"
@@ -27,7 +26,7 @@ public:
     esp_err_t publishMotorTelemetry(uint32_t uptimeMs, const char *phase, int raw,
                                     uint32_t throttlePercent, float filteredPercent,
                                     uint32_t dutyPermille, bool relayOn, const char *faultReason);
-    esp_err_t publishEvent(VehicleEvent event, const GpsFix &fix);
+    esp_err_t publishCrashEvent(const GpsFix &fix);
 
 private:
     static void wifiEventHandler(
