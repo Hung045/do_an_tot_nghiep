@@ -43,16 +43,6 @@ ESP32 gửi MQTT vào Mosquitto trên máy tính. Trình duyệt tải trang t�
 4. Mở `http://127.0.0.1:8000` trên máy tính hoặc `http://<IPv4-máy-tính>:8000` trên điện thoại cùng LAN. Dashboard dùng tên máy từ URL để kết nối tới cổng WebSocket `9001`. MQTT.js và nền bản đồ cần Internet để tải. Dùng **Ctrl+F5** sau khi cập nhật giao diện.
 5. Trong Monitor, xác nhận `Wi-Fi connected, IP=...` rồi `Connected to MQTT broker`. Mở **Chi tiết kỹ thuật** trên web để so sánh trạng thái, ga và các số đo với Monitor.
 
-### Truy cập dashboard qua HTTPS
-
-Khi triển khai trang qua HTTPS, dashboard mặc định kết nối `wss://<hostname>/mqtt`.
-Nếu broker dùng máy chủ hoặc đường dẫn khác, đặt endpoint WSS không chứa thông tin
-đăng nhập trong tham số `broker`, ví dụ `?broker=wss%3A%2F%2F<broker-host>%2Fmqtt`.
-Cần cấu hình DNS, TLS và broker phù hợp. Không mở broker anonymous ra Internet
-hoặc đưa mật khẩu vào URL hay mã nguồn tĩnh. Giới hạn quyền broker chỉ đọc
-`vehicle/#`; dữ liệu GPS có thể tiết lộ vị trí. Nếu cần dữ liệu riêng tư, dùng
-VPN, access proxy hoặc backend có xác thực để bảo vệ cả dashboard và WebSocket.
-
 ### Xử lý lỗi kết nối
 
 | Hiện tượng | Kiểm tra |

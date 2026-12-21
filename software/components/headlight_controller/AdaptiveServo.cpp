@@ -77,7 +77,7 @@ esp_err_t AdaptiveServo::update(float rollDegrees, bool imuValid, bool fault, ui
     if (!ready_) return ESP_ERR_INVALID_STATE;
     // Cap elapsed time so a delayed control iteration cannot command a large jump.
     const float dtMs = static_cast<float>(std::min<uint32_t>(elapsedMs, 50U));
-    tracking_ = imuValid && !fault && std::isfinite(rollDegrees) && std::fabs(rollDegrees) < 80.0F;
+    tracking_ = imuValid && !fault && std::isfinite(rollDegrees) && std::fabs(rollDegrees) < 60.0F;
     if (tracking_) {
         const float roll = rollDegrees - DEMO_SERVO_ROLL_ZERO_DEG;
         filteredRoll_ += dtMs / (DEMO_SERVO_FILTER_MS + dtMs) * (roll - filteredRoll_);
