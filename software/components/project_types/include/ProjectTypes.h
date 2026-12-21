@@ -20,12 +20,6 @@ struct TelemetryRecord {
     bool crashDetected = false; // Live latched event; legacy EEPROM used byte 29.
 };
 
-enum class VehicleEvent : uint8_t {
-    CrashDetected,
-    PowerWarning,
-    SensorFault
-};
-
 // Live lighting telemetry. FlightRecorder selects fields for its own format.
 struct LightingTelemetry {
     bool outputValid = false;
