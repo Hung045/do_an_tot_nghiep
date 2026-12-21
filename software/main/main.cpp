@@ -301,7 +301,9 @@ void journalConsoleTask(void *)
     }
 }
 
-// Slow auxiliary I2C work never blocks assembling live motor/GPS frames.
+// Tác vụ lưu trữ và pin: đọc INA219 định kỳ, cập nhật SOC/SOH, xử lý lệnh
+// hiệu chuẩn và lưu trạng thái pin vào NVS. Tác vụ cũng quản lý nhật ký EEPROM;
+// chạy riêng để các thao tác I2C chậm không chặn vòng điều khiển motor.
 void storageTask(void *)
 {
     BatteryConfig batteryConfig;
@@ -676,13 +678,19 @@ void telemetryTask(void *)
     }
 }
 
+// Giới hạn tốc độ thay đổi PWM từ current đến target; đơn vị là phần nghìn
+// (1000 tương ứng 100%). Kết quả là duty cho một chu kỳ điều khiển tiếp theo.
 uint32_t rampDuty(uint32_t current, uint32_t target)
 {
-    if (target > 1000U) target = 1000U;
-    if (target > current) return current + (target - current > 10U ? 10U : target - current);
-    return current - (current - target > 20U ? 20U : current - target);
+    // Duty is in permille: increase by at most 1% or decrease by 2% per cycle.
+    target = std::min<uint32_t>(target, 1000U);
+    if (target > current) return current + std::min<uint32_t>(target - current, 10U);
+    return current - std::min<uint32_t>(current - target, 20U);
 }
 
+// Tác vụ điều khiển chính: đọc tay ga, lọc và điều chỉnh PWM, điều khiển relay
+// theo trạng thái khởi động. Khi phát hiện lỗi an toàn, yêu cầu dừng motor;
+// tác vụ cũng phối hợp với các thành phần cảm biến và gửi trạng thái giám sát.
 void controlTask(void *)
 {
     const TickType_t relaySettle = pdMS_TO_TICKS(100);
@@ -698,6 +706,7 @@ void controlTask(void *)
 
     TickType_t relaySince = 0;
 
+    // Chốt lỗi, đưa PWM về 0 và yêu cầu ngắt relay; cần reset để thoát lỗi.
     auto triggerSafetyFault = [&](const char *operation, esp_err_t cause) {
         if (state == ControlState::Fault) {
             return;
@@ -717,6 +726,7 @@ void controlTask(void *)
                  esp_err_to_name(pwmErr), esp_err_to_name(relayErr));
     };
 
+    // Chuyển lỗi từ thao tác điều khiển thành lỗi an toàn đã chốt.
     auto requireOk = [&](esp_err_t result, const char *operation) {
         if (result != ESP_OK) {
             triggerSafetyFault(operation, result);
@@ -892,7 +902,6 @@ void controlTask(void *)
                 if (relayOn || duty != 0) {
                     requireOk(motor.setMotorDutyPercent(0), "stop PWM");
                     duty = 0;
-                    filteredThrottle = 0.0F;
                     requireOk(motor.setMotorPowerEnabled(false), "stop relay");
                     relayOn = false;
                     if (state != ControlState::Fault) {

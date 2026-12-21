@@ -14,6 +14,7 @@ static_assert(DEMO_THROTTLE_ADC_MIN >= 0 &&
 
 } // namespace
 
+// Khởi tạo relay, ADC tay ga và PWM điều khiển motor.
 esp_err_t MotorController::initialize()
 {
     // Preload the configured inactive level before enabling the relay output.
@@ -64,26 +65,17 @@ esp_err_t MotorController::initialize()
     return ledc_channel_config(&motorChannel);
 }
 
-esp_err_t MotorController::readThrottleRaw(int *raw)
-{
-    if (raw == nullptr) {
-        return ESP_ERR_INVALID_ARG;
-    }
-
-    if (adcHandle_ == nullptr) {
-        return ESP_ERR_INVALID_STATE;
-    }
-
-    return adc_oneshot_read(adcHandle_, DEMO_THROTTLE_ADC_CHANNEL, raw);
-}
-
+// Đọc tay ga và chuyển mẫu ADC thành phần trăm theo mức hiệu chuẩn.
 esp_err_t MotorController::readThrottlePercent(uint32_t *percent, int *rawSample)
 {
     if (percent == nullptr) {
         return ESP_ERR_INVALID_ARG;
     }
+    if (adcHandle_ == nullptr) {
+        return ESP_ERR_INVALID_STATE;
+    }
     int raw = 0;
-    const esp_err_t err = readThrottleRaw(&raw);
+    const esp_err_t err = adc_oneshot_read(adcHandle_, DEMO_THROTTLE_ADC_CHANNEL, &raw);
     if (err != ESP_OK) {
         return err;
     }
@@ -102,25 +94,22 @@ esp_err_t MotorController::readThrottlePercent(uint32_t *percent, int *rawSample
     return ESP_OK;
 }
 
-esp_err_t MotorController::setPwmDuty(uint32_t channel, uint32_t percent)
+// Đặt duty PWM motor bằng phần trăm.
+esp_err_t MotorController::setMotorDutyPercent(uint32_t percent)
 {
     if (percent > 100U) {
         return ESP_ERR_INVALID_ARG;
     }
 
     const uint32_t duty = (percent * kPwmMaximumDuty) / 100U;
-    esp_err_t err = ledc_set_duty(LEDC_LOW_SPEED_MODE, static_cast<ledc_channel_t>(channel), duty);
+    esp_err_t err = ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, duty);
     if (err != ESP_OK) {
         return err;
     }
-    return ledc_update_duty(LEDC_LOW_SPEED_MODE, static_cast<ledc_channel_t>(channel));
+    return ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
 }
 
-esp_err_t MotorController::setMotorDutyPercent(uint32_t percent)
-{
-    return setPwmDuty(LEDC_CHANNEL_0, percent);
-}
-
+// Đặt duty PWM motor bằng phần nghìn để điều khiển chi tiết hơn.
 esp_err_t MotorController::setMotorDutyPermille(uint32_t permille)
 {
     if (permille > 1000U) return ESP_ERR_INVALID_ARG;
@@ -130,6 +119,7 @@ esp_err_t MotorController::setMotorDutyPermille(uint32_t permille)
     return ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
 }
 
+// Điều khiển relay bật hoặc tắt nguồn motor.
 esp_err_t MotorController::setMotorPowerEnabled(bool enabled)
 {
     const uint32_t activeLevel = DEMO_RELAY_ACTIVE_LEVEL;
