@@ -51,16 +51,14 @@ esp_err_t CrashDetector::initialize()
     tiltTiming_ = false;
     const esp_err_t busErr = BoardI2c::initialize(kI2cPort);
     if (busErr != ESP_OK) {
-        available_ = false;
         return busErr;
     }
 
     uint8_t deviceId = 0;
-    esp_err_t err = ESP_FAIL;
+    esp_err_t err;
     {
         BoardI2c::LockGuard lock(kI2cPort, pdMS_TO_TICKS(100));
         if (!lock.isLocked()) {
-            available_ = false;
             return ESP_ERR_TIMEOUT;
         }
         err = BoardI2c::writeRead(
@@ -74,12 +72,10 @@ esp_err_t CrashDetector::initialize()
     }
 
     if (err != ESP_OK) {
-        available_ = false;
         ESP_LOGW("CrashDetector", "MPU6050 not responding on I2C bus; continuing without crash detection");
         return ESP_OK;
     }
     if ((deviceId & 0x7EU) != 0x68U) {
-        available_ = false;
         ESP_LOGW("CrashDetector", "MPU6050 not detected at address 0x%02X; continuing without crash detection",
                  DEMO_MPU6050_ADDRESS);
         return ESP_OK;
@@ -87,12 +83,10 @@ esp_err_t CrashDetector::initialize()
 
     err = writeRegister(kPowerManagementRegister, 0x00);
     if (err != ESP_OK) {
-        available_ = false;
         return err;
     }
     err = writeRegister(kConfigRegister, 0x05);
     if (err != ESP_OK) {
-        available_ = false;
         return err;
     }
 

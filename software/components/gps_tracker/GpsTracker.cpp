@@ -227,7 +227,6 @@ esp_err_t GpsTracker::readFix(GpsFix *fix)
     if (!hasFix_ || static_cast<TickType_t>(now - lastFixAt_) >= kFixMaximumAge) {
         hasFix_ = false;
         latestFix_.valid = false;
-        *fix = {};
         fix->satellitesInView = latestFix_.satellitesInView;
         return ESP_ERR_NOT_FOUND;
     }

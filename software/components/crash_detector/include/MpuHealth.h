@@ -5,7 +5,6 @@
 class MpuHealth {
 public:
     enum class State { Healthy, Recovering, Fault };
-    State state() const { return state_; }
     State update(bool valid, uint32_t nowMs)
     {
         if (state_ == State::Fault) return state_;

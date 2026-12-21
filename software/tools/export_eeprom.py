@@ -19,33 +19,22 @@ STATE_LABELS = {
 }
 FAULTS = ["NONE", "MPU_UNAVAILABLE", "MPU_READ_OR_TIMEOUT", "THROTTLE_ADC",
           "OUTPUT_OR_INIT", "CRASH", "TASK_ALLOCATION", "OTHER"]
-FLAGS = ["mpu_valid", "power_valid", "gps_current_valid", "has_position",
-         "crash_latched", "relay_command", "servo_ready", "servo_tracking",
-         "light_valid", "light_fault_blink"]
+# JournalFlag bits used by the export.
+FLAG_HAS_POSITION = 1 << 3
+FLAG_RELAY_COMMAND = 1 << 5
 
 
-def gps_columns(row):
+def gps_map_url(row):
     """Build map links only for explicitly present, valid coordinates."""
-    result = {"gps_map_url": "", "gps_position_status": "NO_POSITION", "gps_age_s": ""}
+    if not row["has_position"]:
+        return ""
     try:
         lat, lon = float(row["lat"]), float(row["lon"])
-        if not row["has_position"]:
-            return result
-        if not (math.isfinite(lat) and math.isfinite(lon) and -90 <= lat <= 90 and -180 <= lon <= 180):
-            return result
     except (KeyError, TypeError, ValueError):
-        return result
-    result["gps_map_url"] = f"https://www.google.com/maps?q={lat:.7f},{lon:.7f}"
-    result["gps_position_status"] = "AGE_UNKNOWN"
-    try:
-        age = int(row["gps_age_ms"])
-        if 0 <= age < 4294967295:
-            result["gps_age_s"] = age / 1000
-            result["gps_position_status"] = (
-                "CURRENT" if row["gps_current_valid"] and age < 5000 else "LAST_KNOWN")
-    except (KeyError, TypeError, ValueError):
-        pass
-    return result
+        return ""
+    if -90 <= lat <= 90 and -180 <= lon <= 180:
+        return f"https://www.google.com/maps?q={lat:.7f},{lon:.7f}"
+    return ""
 
 
 def extract(text):
@@ -72,12 +61,12 @@ def extract(text):
         row["fault_name"] = FAULTS[fault] if 0 <= fault < len(FAULTS) else "UNKNOWN"
         if row["kind"] == "LEGACY":
             row["state_name"] = row["fault_name"] = "NOT_STORED"
-        for bit, name in enumerate(FLAGS):
-            row[name] = int(bool(flags & (1 << bit)))
+        row["has_position"] = bool(flags & FLAG_HAS_POSITION)
+        row["relay_command"] = bool(flags & FLAG_RELAY_COMMAND)
         for key, value in row.items():
             if isinstance(value, str) and value.lower() in ("nan", "-nan", "inf", "-inf"):
                 row[key] = ""
-        row.update(gps_columns(row))
+        row["gps_map_url"] = gps_map_url(row)
         row["time"] = ""
         try:
             utc = int(row.pop("utc_seconds", 0))
@@ -124,9 +113,7 @@ def reset_description(value):
 def diagnostic_notes(row):
     if row.get("kind") == "BOOT":
         return [f"Reset: {reset_description(row.get('reset', ''))}"]
-    if row.get("kind") == "LEGACY":
-        return []
-    if row.get("kind") == "FIRST_FIX":
+    if row.get("kind") in ("LEGACY", "FIRST_FIX"):
         return []
     notes = []
     fault = row.get("fault_name", "UNKNOWN")
@@ -177,7 +164,6 @@ def compact_rows(rows):
         except (TypeError, ValueError):
             return ""
 
-    result = []
     def rounded_integer(value):
         try:
             number = float(value)
@@ -185,6 +171,7 @@ def compact_rows(rows):
         except (TypeError, ValueError):
             return ""
 
+    result = []
     for row in rows:
         legacy = row.get("kind") == "LEGACY"
         notes = diagnostic_notes(row)
@@ -229,8 +216,6 @@ def startup_rows(raw_rows, display_rows):
         summary["diagnostics"] = "; ".join(diagnostic_notes(row))
         if row.get("kind") == "FIRST_FIX" and row.get("gps_map_url"):
             summary["gps_map_url"] = row["gps_map_url"]
-            summary["time"] = row.get("time", "")
-            summary["diagnostics"] = "; ".join(diagnostic_notes(row))
         summaries.append(summary)
     while len(summaries) < 5:
         empty = dict.fromkeys(display_rows[0], "")

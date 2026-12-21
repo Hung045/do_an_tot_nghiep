@@ -30,7 +30,7 @@ uint32_t esp_rom_crc32_le(uint32_t,const uint8_t*,uint32_t);
 HARNESS = r'''
 #include "BoardConfig.h"
 #include "HeadlightController.h"
-#include "DataLogger.h"
+#include "FlightRecorder.h"
 #include "driver/ledc.h"
 #include <cassert>
 #include <cstdio>
@@ -61,23 +61,28 @@ int BoardI2c::read(int,uint8_t,uint8_t* out,size_t,int){
 int main(){
  HeadlightController lamp;assert(lamp.initialize()==ESP_OK);
  float lux=0;uint32_t duty=0;
- ticks+=200;lamp.updateAutoHeadlight(false,&lux,&duty);assert(lux>199 && lux<201 && duty==0);
- lightFail=true;ticks+=200;lamp.updateAutoHeadlight(false,&lux,&duty);
+ ticks+=200;assert(lamp.updateAutoHeadlight(false,lux,duty)==ESP_OK);assert(lux>199 && lux<201 && duty==0);
+ lightFail=true;ticks+=200;assert(lamp.updateAutoHeadlight(false,lux,duty)==ESP_OK);
  assert(lux<0 && duty==100 && pwm==1023);
  // Valid data resumes automatically after the bus recovers.
- lightFail=false;for(int i=0;i<25;i++){ticks+=200;lamp.updateAutoHeadlight(false,&lux,&duty);}
+ lightFail=false;for(int i=0;i<25;i++){ticks+=200;assert(lamp.updateAutoHeadlight(false,lux,duty)==ESP_OK);}
  assert(lux>199 && lux<201 && duty==0);
- DataLogger logger;assert(logger.initialize()==ESP_OK);
- TelemetryRecord record={};record.tiltDegrees=5;record.crashDetected=true;
- assert(logger.append(record)==ESP_OK);assert(memory[29]==1);
- DataLogger restarted;assert(restarted.initialize()==ESP_OK);
- TelemetryRecord restored={};assert(restarted.readLatest(&restored)==ESP_OK);
- assert(restored.crashDetected && restored.tiltDegrees==5);
- writeFail=true;record.crashDetected=false;assert(restarted.append(record)!=ESP_OK);
- assert(restarted.readLatest(&restored)==ESP_OK && restored.crashDetected);
- writeFail=false;assert(restarted.append(record)==ESP_OK);
- assert(restarted.readLatest(&restored)==ESP_OK && !restored.crashDetected);
- puts("PASS: BH1750 loss/fallback/recovery; EEPROM latched crash survives reset and failed write");
+ FlightRecorder logger;assert(logger.initialize()==ESP_OK);
+ JournalRecord sample={};sample.tilt=5;
+ assert(logger.appendSample(sample)==ESP_OK);
+ JournalRecord crash={};crash.kind=JournalKind::Crash;crash.flags=J_CRASH;crash.tilt=5;
+ writeFail=true;assert(logger.appendEvent(crash)!=ESP_OK);
+ assert(!logger.frozen());
+ JournalRecord restored={};assert(logger.readSlot(0,&restored)==ESP_OK && restored.tilt==5);
+ writeFail=false;assert(logger.appendEvent(crash)==ESP_OK && logger.frozen());
+ FlightRecorder restarted;assert(restarted.initialize()==ESP_OK && restarted.frozen());
+ assert(restarted.readSlot(FlightRecorder::kEventStart,&restored)==ESP_OK);
+ assert(restored.kind==JournalKind::Crash && (restored.flags&J_CRASH) && restored.tilt==5);
+ writeFail=true;assert(restarted.armHistory()!=ESP_OK && restarted.frozen());
+ assert(restarted.readSlot(FlightRecorder::kEventStart,&restored)==ESP_OK && (restored.flags&J_CRASH));
+ writeFail=false;assert(restarted.armHistory()==ESP_OK && !restarted.frozen());
+ FlightRecorder rearmed;assert(rearmed.initialize()==ESP_OK && !rearmed.frozen());
+ puts("PASS: BH1750 loss/fallback/recovery; EEPROM failed write, crash recovery and re-arm");
 }
 '''
 compiler = sys.argv[1]
@@ -96,6 +101,7 @@ with tempfile.TemporaryDirectory(prefix='sensor-recovery-') as temporary:
     subprocess.run([compiler, '-std=c++17', '-Wall', '-Wextra', '-Werror', '-I'+str(temp),
                     *['-I'+str(ROOT/'components'/c/'include') for c in components],
                     str(ROOT/'components/headlight_controller/HeadlightController.cpp'),
-                    str(ROOT/'components/data_logger/DataLogger.cpp'), str(harness), '-o', str(exe)],
+                    str(ROOT/'components/data_logger/DataLogger.cpp'),
+                    str(ROOT/'components/data_logger/FlightRecorder.cpp'), str(harness), '-o', str(exe)],
                    env=environment, check=True, timeout=60)
     subprocess.run([str(exe)], env=environment, check=True, timeout=10)
