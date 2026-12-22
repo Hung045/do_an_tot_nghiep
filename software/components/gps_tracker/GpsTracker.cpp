@@ -3,7 +3,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <climits>
 #include <cstdlib>
 #include <cstring>
 
@@ -14,22 +13,25 @@
 
 namespace {
 
-constexpr size_t kUartBufferSize = 1024;
+constexpr auto kUartPort = static_cast<uart_port_t>(GPS_UART_PORT);
+constexpr size_t kUartRxBufferSize = 2048;
 constexpr TickType_t kFixMaximumAge = pdMS_TO_TICKS(5000);
 constexpr float kKnotsToMetersPerSecond = 0.514444F;
 constexpr float kMinValidSpeedMps = 0.30F;
 
-bool parseCoordinate(const char *value, const char *hemisphere, double *degrees)
+// Đổi tọa độ NMEA dạng độ và phút thành độ thập phân có dấu.
+bool parseCoordinate(const char *value, const char *hemisphere, double &degrees)
 {
-    if (value == nullptr || hemisphere == nullptr || degrees == nullptr ||
-        value[0] == '\0') {
+    const char direction = hemisphere[0];
+    const bool latitude = direction == 'N' || direction == 'S';
+    if ((!latitude && direction != 'E' && direction != 'W') || hemisphere[1] != '\0') {
         return false;
     }
 
     char *end = nullptr;
     const double degreesAndMinutes = std::strtod(value, &end);
     if (end == value || *end != '\0' || !std::isfinite(degreesAndMinutes) ||
-        degreesAndMinutes < 0.0 || degreesAndMinutes > 18000.0 || hemisphere[1] != '\0') {
+        degreesAndMinutes < 0.0 || degreesAndMinutes > 18000.0) {
         return false;
     }
 
@@ -39,30 +41,18 @@ bool parseCoordinate(const char *value, const char *hemisphere, double *degrees)
         return false;
     }
 
-    double coordinate = static_cast<double>(wholeDegrees) + (minutes / 60.0);
-    if (hemisphere[0] == 'S' || hemisphere[0] == 'W') {
-        coordinate = -coordinate;
-    } else if (hemisphere[0] != 'N' && hemisphere[0] != 'E') {
+    const double coordinate = wholeDegrees + minutes / 60.0;
+    if (coordinate > (latitude ? 90.0 : 180.0)) {
         return false;
     }
 
-    if ( (hemisphere[0] == 'N' || hemisphere[0] == 'S') && (coordinate < -90.0 || coordinate > 90.0) ) {
-        return false;
-    }
-    if ( (hemisphere[0] == 'E' || hemisphere[0] == 'W') && (coordinate < -180.0 || coordinate > 180.0) ) {
-        return false;
-    }
-
-    *degrees = coordinate;
+    degrees = (direction == 'S' || direction == 'W') ? -coordinate : coordinate;
     return true;
 }
 
+// Kiểm tra mã XOR của câu NMEA bắt đầu bằng $ rồi tách phần checksum.
 bool verifyChecksum(char *sentence)
 {
-    if (sentence == nullptr || sentence[0] != '$') {
-        return false;
-    }
-
     char *checksumMarker = std::strchr(sentence, '*');
     if (checksumMarker == nullptr || checksumMarker[1] == '\0' ||
         checksumMarker[2] == '\0') {
@@ -85,14 +75,13 @@ bool verifyChecksum(char *sentence)
 
 }
 
+// Khởi tạo UART theo cấu hình bo mạch và xóa dữ liệu GPS cũ.
 esp_err_t GpsTracker::initialize()
 {
     initialized_ = false;
     uartError_ = false;
     receivedAny_ = receivedNmea_ = receivedNavigation_ = receivedGga_ = false;
     diagnostics_ = {};
-    const auto uartPort = static_cast<uart_port_t>(GPS_UART_PORT);
-
     uart_config_t config = {};
     config.baud_rate = GPS_BAUD_RATE;
     config.data_bits = UART_DATA_8_BITS;
@@ -101,12 +90,12 @@ esp_err_t GpsTracker::initialize()
     config.flow_ctrl = UART_HW_FLOWCTRL_DISABLE;
     config.source_clk = UART_SCLK_DEFAULT;
 
-    esp_err_t err = uart_param_config(uartPort, &config);
+    esp_err_t err = uart_param_config(kUartPort, &config);
     if (err != ESP_OK) {
         return err;
     }
     err = uart_set_pin(
-        uartPort,
+        kUartPort,
         GPS_UART_TX_GPIO,
         GPS_UART_RX_GPIO,
         UART_PIN_NO_CHANGE,
@@ -115,10 +104,10 @@ esp_err_t GpsTracker::initialize()
         return err;
     }
 
-    if (!uart_is_driver_installed(uartPort)) {
+    if (!uart_is_driver_installed(kUartPort)) {
         err = uart_driver_install(
-            uartPort,
-            kUartBufferSize * 2U,
+            kUartPort,
+            kUartRxBufferSize,
             0,
             0,
             nullptr,
@@ -127,11 +116,10 @@ esp_err_t GpsTracker::initialize()
             return err;
         }
     } else {
-        uart_flush_input(uartPort);
+        uart_flush_input(kUartPort);
     }
 
     lineLength_ = 0;
-    hasFix_ = false;
     latestFix_ = {};
     utcSeconds_ = 0;
     lastFixAt_ = lastSpeedAt_ = 0;
@@ -141,6 +129,7 @@ esp_err_t GpsTracker::initialize()
     return ESP_OK;
 }
 
+// Phân biệt lỗi UART, lỗi NMEA, dữ liệu cũ và trạng thái định vị.
 GpsDiagnostics GpsTracker::diagnostics() const
 {
     GpsDiagnostics result = diagnostics_;
@@ -159,23 +148,26 @@ GpsDiagnostics GpsTracker::diagnostics() const
         result.status = GpsStatus::InvalidNmea;
     else if (!receivedNavigation_ || static_cast<TickType_t>(now - lastNavigationAt_) >= kFixMaximumAge)
         result.status = GpsStatus::NoNavigation;
-    else if (hasFix_ && static_cast<TickType_t>(now - lastFixAt_) < kFixMaximumAge)
+    else if (latestFix_.valid && static_cast<TickType_t>(now - lastFixAt_) < kFixMaximumAge)
         result.status = GpsStatus::FixOk;
     else result.status = GpsStatus::NoFix;
     return result;
 }
 
+// Tính tuổi của vị trí gần nhất để nhật ký biết dữ liệu được đo lúc nào.
 uint32_t GpsTracker::fixAgeMs() const
 {
-    return hasFix_ ? static_cast<uint32_t>((xTaskGetTickCount() - lastFixAt_) * portTICK_PERIOD_MS) : UINT32_MAX;
+    return latestFix_.valid ? static_cast<uint32_t>((xTaskGetTickCount() - lastFixAt_) * portTICK_PERIOD_MS) : UINT32_MAX;
 }
 
+// Cộng số giây đã trôi qua vào mốc UTC mới nhất nhận từ RMC.
 uint32_t GpsTracker::utcSeconds() const
 {
-    const uint32_t age=(xTaskGetTickCount()-utcReceivedAt_)*portTICK_PERIOD_MS;
-    return utcSeconds_ && age<5000 ? utcSeconds_+age/1000 : 0;
+    const uint32_t ageMs = (xTaskGetTickCount() - utcReceivedAt_) * portTICK_PERIOD_MS;
+    return utcSeconds_ != 0 && ageMs < 5000U ? utcSeconds_ + ageMs / 1000U : 0U;
 }
 
+// Đọc dữ liệu UART đang có và loại vị trí, tốc độ hoặc số vệ tinh đã cũ.
 esp_err_t GpsTracker::readFix(GpsFix *fix)
 {
     if (fix == nullptr) {
@@ -185,14 +177,12 @@ esp_err_t GpsTracker::readFix(GpsFix *fix)
     if (!initialized_) return ESP_ERR_INVALID_STATE;
     uartError_ = false;
 
-    const auto uartPort = static_cast<uart_port_t>(GPS_UART_PORT);
     uint8_t bytes[128];
     size_t totalRead = 0;
-    constexpr size_t kMaxDrainBytes = kUartBufferSize * 2U;
 
-    while (totalRead < kMaxDrainBytes) {
+    while (totalRead < kUartRxBufferSize) {
         size_t bufferedBytes = 0;
-        esp_err_t err = uart_get_buffered_data_len(uartPort, &bufferedBytes);
+        esp_err_t err = uart_get_buffered_data_len(kUartPort, &bufferedBytes);
         if (err != ESP_OK) {
             uartError_ = true;
             return err;
@@ -202,7 +192,7 @@ esp_err_t GpsTracker::readFix(GpsFix *fix)
         }
 
         const size_t bytesToRead = std::min(bufferedBytes, sizeof(bytes));
-        const int bytesRead = uart_read_bytes(uartPort, bytes, bytesToRead, 0);
+        const int bytesRead = uart_read_bytes(kUartPort, bytes, bytesToRead, 0);
         if (bytesRead < 0) {
             uartError_ = true;
             return ESP_FAIL;
@@ -224,8 +214,7 @@ esp_err_t GpsTracker::readFix(GpsFix *fix)
         latestFix_.satellitesInView = 0;
     if (static_cast<TickType_t>(now - lastSpeedAt_) >= kFixMaximumAge)
         latestFix_.speedMetersPerSecond = 0;
-    if (!hasFix_ || static_cast<TickType_t>(now - lastFixAt_) >= kFixMaximumAge) {
-        hasFix_ = false;
+    if (!latestFix_.valid || static_cast<TickType_t>(now - lastFixAt_) >= kFixMaximumAge) {
         latestFix_.valid = false;
         fix->satellitesInView = latestFix_.satellitesInView;
         return ESP_ERR_NOT_FOUND;
@@ -235,6 +224,7 @@ esp_err_t GpsTracker::readFix(GpsFix *fix)
     return ESP_OK;
 }
 
+// Bắt đầu câu ở ký tự $, xử lý khi hết dòng và bỏ câu vượt bộ đệm.
 void GpsTracker::consumeByte(uint8_t byte)
 {
     if (byte == '$') {
@@ -264,6 +254,7 @@ void GpsTracker::consumeByte(uint8_t byte)
     }
 }
 
+// Tách các trường NMEA và cập nhật dữ liệu từ hai kiểu câu GGA và RMC.
 void GpsTracker::parseLine()
 {
     if (!verifyChecksum(line_)) {
@@ -274,7 +265,8 @@ void GpsTracker::parseLine()
     receivedNmea_ = true;
     lastNmeaAt_ = xTaskGetTickCount();
 
-    char *fields[24] = {};
+    // Chỉ lưu 10 trường đầu vì trường dùng cuối cùng là ngày trong RMC.
+    char *fields[10] = {};
     size_t fieldCount = 1;
     fields[0] = line_ + 1;
     for (char *cursor = fields[0]; *cursor != '\0'; ++cursor) {
@@ -286,79 +278,65 @@ void GpsTracker::parseLine()
         }
     }
 
-    if (std::strcmp(fields[0], "GPGGA") == 0 ||
-        std::strcmp(fields[0], "GNGGA") == 0) {
-        if (fieldCount > 7) {
-            // Only well-formed quality/satellite fields count as navigation data.
-            char *qualityEnd = nullptr;
-            char *satEnd = nullptr;
-            const long quality = std::strtol(fields[6], &qualityEnd, 10);
-            const long satellites = std::strtol(fields[7], &satEnd, 10);
-            if (qualityEnd == fields[6] || *qualityEnd || quality < 0 || quality > 8 ||
-                satEnd == fields[7] || *satEnd || satellites < 0 || satellites > 99) return;
-            receivedNavigation_ = receivedGga_ = true;
-            lastNavigationAt_ = lastGgaAt_ = xTaskGetTickCount();
-            latestFix_.satellitesInView =
-                static_cast<uint32_t>(satellites);
+    const bool isGga = std::strcmp(fields[0], "GPGGA") == 0 || std::strcmp(fields[0], "GNGGA") == 0;
+    if (isGga) {
+        if (fieldCount <= 7) return;
 
-            const uint32_t fixQuality = static_cast<uint32_t>(quality);
-            if (fixQuality == 0U) {
-                hasFix_ = false;
-                latestFix_.valid = false;
-                latestFix_.speedMetersPerSecond = 0;
-            }
-            if (fixQuality > 0U) {
-                double latitude = 0.0;
-                double longitude = 0.0;
-                if (parseCoordinate(fields[2], fields[3], &latitude) &&
-                    parseCoordinate(fields[4], fields[5], &longitude)) {
-                    latestFix_.latitudeDegrees = latitude;
-                    latestFix_.longitudeDegrees = longitude;
-                    latestFix_.valid = true;
-                    lastFixAt_ = xTaskGetTickCount();
-                    hasFix_ = true;
-                }
-            }
+        // Chỉ nhận GGA khi mã chất lượng và số vệ tinh đều hợp lệ.
+        char *qualityEnd = nullptr;
+        char *satEnd = nullptr;
+        const long quality = std::strtol(fields[6], &qualityEnd, 10);
+        const long satellites = std::strtol(fields[7], &satEnd, 10);
+        if (qualityEnd == fields[6] || *qualityEnd || quality < 0 || quality > 8 ||
+            satEnd == fields[7] || *satEnd || satellites < 0 || satellites > 99) return;
+
+        receivedNavigation_ = receivedGga_ = true;
+        lastNavigationAt_ = lastGgaAt_ = xTaskGetTickCount();
+        latestFix_.satellitesInView = static_cast<uint32_t>(satellites);
+        if (quality == 0) {
+            latestFix_.valid = false;
+            latestFix_.speedMetersPerSecond = 0;
+            return;
         }
-        return;
-    }
-
-    if ((std::strcmp(fields[0], "GPRMC") == 0 ||
-         std::strcmp(fields[0], "GNRMC") == 0) &&
-        fieldCount >= 9) {
-
+    } else {
+        if (fieldCount < 9 || (std::strcmp(fields[0], "GPRMC") != 0 &&
+                               std::strcmp(fields[0], "GNRMC") != 0)) return;
         if (std::strcmp(fields[2], "A") != 0 && std::strcmp(fields[2], "V") != 0) return;
         receivedNavigation_ = true;
         lastNavigationAt_ = xTaskGetTickCount();
-        if (fields[2][0] != 'A') {
-            hasFix_ = false;
+        if (fields[2][0] == 'V') {
             latestFix_.valid = false;
             return;
         }
+    }
 
-        double latitude = 0.0;
-        double longitude = 0.0;
-        if (!parseCoordinate(fields[3], fields[4], &latitude) ||
-            !parseCoordinate(fields[5], fields[6], &longitude)) {
-            return;
-        }
+    const size_t latitudeField = isGga ? 2U : 3U;
+    double latitude = 0.0;
+    double longitude = 0.0;
+    if (!parseCoordinate(fields[latitudeField], fields[latitudeField + 1], latitude) ||
+        !parseCoordinate(fields[latitudeField + 2], fields[latitudeField + 3], longitude)) {
+        return;
+    }
+    latestFix_.latitudeDegrees = latitude;
+    latestFix_.longitudeDegrees = longitude;
 
+    // Chỉ RMC cung cấp tốc độ và giờ UTC.
+    if (!isGga) {
         char *speedEnd = nullptr;
         const double knots = std::strtod(fields[7], &speedEnd);
         const float rawSpeedMps = static_cast<float>(knots * kKnotsToMetersPerSecond);
         const bool speedValid = speedEnd != fields[7] && *speedEnd == '\0' &&
-                                std::isfinite(rawSpeedMps) && rawSpeedMps >= 0.0F;
-
-        latestFix_.latitudeDegrees = latitude;
-        latestFix_.longitudeDegrees = longitude;
-        latestFix_.speedMetersPerSecond = (speedValid && rawSpeedMps >= kMinValidSpeedMps) ? rawSpeedMps : 0.0F;
-        if (fieldCount>9) {
-            const uint32_t utc=parseGpsUtc(fields[1],fields[9]);
-            if(utc) {utcSeconds_=utc; utcReceivedAt_=xTaskGetTickCount();}
+                                std::isfinite(rawSpeedMps) && rawSpeedMps >= kMinValidSpeedMps;
+        latestFix_.speedMetersPerSecond = speedValid ? rawSpeedMps : 0.0F;
+        if (fieldCount > 9) {
+            const uint32_t utc = parseGpsUtc(fields[1], fields[9]);
+            if (utc != 0) {
+                utcSeconds_ = utc;
+                utcReceivedAt_ = xTaskGetTickCount();
+            }
         }
         lastSpeedAt_ = xTaskGetTickCount();
-        latestFix_.valid = true;
-        lastFixAt_ = xTaskGetTickCount();
-        hasFix_ = true;
     }
+    latestFix_.valid = true;
+    lastFixAt_ = xTaskGetTickCount();
 }
