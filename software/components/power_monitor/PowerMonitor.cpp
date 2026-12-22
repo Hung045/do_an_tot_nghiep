@@ -10,7 +10,7 @@
 
 namespace {
 
-constexpr i2c_port_t kI2cPort = DEMO_AUX_I2C_PORT;
+constexpr i2c_port_t kI2cPort = AUX_I2C_PORT;
 
 constexpr uint8_t kConfigurationRegister = 0x00;
 constexpr uint8_t kBusVoltageRegister = 0x02;
@@ -23,7 +23,7 @@ constexpr uint8_t kCalibrationRegister = 0x05;
 // Averaging runs inside the sensor, without delaying the control task.
 constexpr uint16_t kContinuousShuntAndBusConfig = 0x3F77;
 constexpr float kCurrentFilterAlpha =
-    static_cast<float>(DEMO_INA219_CURRENT_FILTER_PERCENT) / 100.0F;
+    static_cast<float>(INA219_CURRENT_FILTER_PERCENT) / 100.0F;
 
 esp_err_t writeRegister(uint8_t address, uint16_t value)
 {
@@ -38,7 +38,7 @@ esp_err_t writeRegister(uint8_t address, uint16_t value)
     };
     return BoardI2c::write(
         kI2cPort,
-        DEMO_INA219_ADDRESS,
+        INA219_ADDRESS,
         data,
         sizeof(data),
         pdMS_TO_TICKS(100));
@@ -57,7 +57,7 @@ esp_err_t readRegister(uint8_t address, uint16_t *value)
     uint8_t data[2] = {};
     esp_err_t err = BoardI2c::writeRead(
         kI2cPort,
-        DEMO_INA219_ADDRESS,
+        INA219_ADDRESS,
         &address,
         1,
         data,
@@ -83,15 +83,15 @@ esp_err_t PowerMonitor::initialize()
     const esp_err_t busErr = BoardI2c::initialize(kI2cPort);
     if (busErr != ESP_OK) return busErr;
     constexpr float shuntResistanceOhms =
-        static_cast<float>(DEMO_INA219_SHUNT_MICRO_OHMS) / 1000000.0F;
+        static_cast<float>(INA219_SHUNT_MICRO_OHMS) / 1000000.0F;
     constexpr float maximumCurrentAmps =
-        static_cast<float>(DEMO_INA219_MAX_CURRENT_MILLIAMPS) / 1000.0F;
+        static_cast<float>(INA219_MAX_CURRENT_MILLIAMPS) / 1000.0F;
 
     if (shuntResistanceOhms <= 0.0F || maximumCurrentAmps <= 0.0F ||
         kCurrentFilterAlpha <= 0.0F || kCurrentFilterAlpha > 1.0F ||
         // Integer units avoid rounding rejection exactly at the 320 mV limit.
-        static_cast<uint64_t>(DEMO_INA219_SHUNT_MICRO_OHMS) *
-            DEMO_INA219_MAX_CURRENT_MILLIAMPS > 320000000ULL) {
+        static_cast<uint64_t>(INA219_SHUNT_MICRO_OHMS) *
+            INA219_MAX_CURRENT_MILLIAMPS > 320000000ULL) {
         return ESP_ERR_INVALID_ARG;
     }
 
@@ -137,8 +137,8 @@ esp_err_t PowerMonitor::initialize()
 
     initialized_ = true;
     ESP_LOGI("PowerMonitor", "INA219 configured; shunt=%lu uOhm, range=%lu mA; average=64 samples/channel (~68 ms/cycle)",
-             static_cast<unsigned long>(DEMO_INA219_SHUNT_MICRO_OHMS),
-             static_cast<unsigned long>(DEMO_INA219_MAX_CURRENT_MILLIAMPS));
+             static_cast<unsigned long>(INA219_SHUNT_MICRO_OHMS),
+             static_cast<unsigned long>(INA219_MAX_CURRENT_MILLIAMPS));
     return ESP_OK;
 }
 
@@ -180,7 +180,7 @@ esp_err_t PowerMonitor::read(PowerReading *reading)
 
     const int32_t signedCurrent =
         static_cast<int32_t>(static_cast<int16_t>(currentRaw)) *
-        DEMO_INA219_CURRENT_SIGN;
+        INA219_CURRENT_SIGN;
     const float rawCurrentMilliamps =
         static_cast<float>(signedCurrent) * currentLsbAmps_ * 1000.0F;
     // A zero-current sample must stop reporting a decaying old motor current.
