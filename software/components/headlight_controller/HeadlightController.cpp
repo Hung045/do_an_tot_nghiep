@@ -8,13 +8,13 @@
 
 namespace {
 
-constexpr i2c_port_t kI2cPort = DEMO_AUX_I2C_PORT;
+constexpr i2c_port_t kI2cPort = AUX_I2C_PORT;
 
 constexpr char TAG[] = "HeadlightController";
 constexpr ledc_mode_t kSpeedMode = LEDC_LOW_SPEED_MODE;
 constexpr ledc_timer_t kTimer = LEDC_TIMER_1;
 constexpr ledc_channel_t kChannel = LEDC_CHANNEL_1;
-constexpr uint32_t kPwmMaximumDuty = (1U << DEMO_PWM_RESOLUTION_BITS) - 1U;
+constexpr uint32_t kPwmMaximumDuty = (1U << PWM_RESOLUTION_BITS) - 1U;
 
 constexpr uint8_t kBh1750PowerOn = 0x01;
 constexpr uint8_t kBh1750ContHighResMode = 0x10;
@@ -23,7 +23,7 @@ constexpr float kDarkTurnOnLux = 30.0F;
 constexpr float kBrightTurnOffLux = 60.0F;
 constexpr uint32_t kFaultBlinkHalfPeriodTicks = 12U;
 
-uint8_t sActiveBh1750Addr = DEMO_BH1750_ADDRESS;
+uint8_t sActiveBh1750Addr = BH1750_ADDRESS;
 float sLastValidLux = -1.0F;
 TickType_t sLastLuxReadTicks = 0;
 
@@ -46,9 +46,9 @@ esp_err_t HeadlightController::initialize()
     sLastLuxReadTicks = 0;
     ledc_timer_config_t timer = {};
     timer.speed_mode = kSpeedMode;
-    timer.duty_resolution = static_cast<ledc_timer_bit_t>(DEMO_PWM_RESOLUTION_BITS);
+    timer.duty_resolution = static_cast<ledc_timer_bit_t>(PWM_RESOLUTION_BITS);
     timer.timer_num = kTimer;
-    timer.freq_hz = DEMO_PWM_FREQUENCY_HZ;
+    timer.freq_hz = PWM_FREQUENCY_HZ;
     timer.clk_cfg = LEDC_AUTO_CLK;
 
     esp_err_t err = ledc_timer_config(&timer);
@@ -58,7 +58,7 @@ esp_err_t HeadlightController::initialize()
     }
 
     ledc_channel_config_t channel = {};
-    channel.gpio_num = DEMO_HEADLIGHT_PWM_GPIO;
+    channel.gpio_num = HEADLIGHT_PWM_GPIO;
     channel.speed_mode = kSpeedMode;
     channel.channel = kChannel;
     channel.intr_type = LEDC_INTR_DISABLE;
