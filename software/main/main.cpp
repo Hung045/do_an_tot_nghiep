@@ -37,11 +37,11 @@
     esp_log_write(ESP_LOG_WARN, TAG, "W (%lu) " format "\n", \
                   static_cast<unsigned long>(esp_log_timestamp()), ##__VA_ARGS__)
 
-#ifndef DEMO_THROTTLE_ADC_MIN
-#define DEMO_THROTTLE_ADC_MIN 0
+#ifndef THROTTLE_ADC_MIN
+#define THROTTLE_ADC_MIN 0
 #endif
-#ifndef DEMO_THROTTLE_ADC_MAX
-#define DEMO_THROTTLE_ADC_MAX 4095
+#ifndef THROTTLE_ADC_MAX
+#define THROTTLE_ADC_MAX 4095
 #endif
 
 namespace {
@@ -149,7 +149,7 @@ const char *phaseName(ControlState state)
 // logging, EEPROM, GPS or headlight updates. Queues contain value copies.
 void networkTask(void *)
 {
-    const esp_err_t err = telemetry.initialize(CONFIG_DEMO_MQTT_BROKER_URI);
+    const esp_err_t err = telemetry.initialize(CONFIG_VEHICLE_MQTT_BROKER_URI);
     if (err != ESP_OK) {
         ESP_LOGW(TAG, "Network unavailable: %s; local tasks continue", esp_err_to_name(err));
     }
@@ -304,15 +304,15 @@ void journalConsoleTask(void *)
 void storageTask(void *)
 {
     BatteryConfig batteryConfig;
-    batteryConfig.emptyVolts = DEMO_BATTERY_EMPTY_MILLIVOLTS / 1000.0F;
-    batteryConfig.fullVolts = DEMO_BATTERY_FULL_MILLIVOLTS / 1000.0F;
-    batteryConfig.designCapacityMah = DEMO_BATTERY_DESIGN_CAPACITY_MAH;
-    batteryConfig.measuredCapacityMah = DEMO_BATTERY_MEASURED_CAPACITY_MAH;
-    batteryConfig.measuresWholePack = DEMO_BATTERY_CURRENT_MEASURES_WHOLE_PACK != 0;
-    batteryConfig.initialSocPercent = DEMO_BATTERY_INITIAL_SOC_PERCENT;
-    batteryConfig.currentOffsetMa = DEMO_BATTERY_CURRENT_OFFSET_MA;
-    batteryConfig.dischargeSign = DEMO_BATTERY_DISCHARGE_SIGN;
-    batteryConfig.maxGapMs = DEMO_BATTERY_MAX_SAMPLE_GAP_MS;
+    batteryConfig.emptyVolts = BATTERY_EMPTY_MILLIVOLTS / 1000.0F;
+    batteryConfig.fullVolts = BATTERY_FULL_MILLIVOLTS / 1000.0F;
+    batteryConfig.designCapacityMah = BATTERY_DESIGN_CAPACITY_MAH;
+    batteryConfig.measuredCapacityMah = BATTERY_MEASURED_CAPACITY_MAH;
+    batteryConfig.measuresWholePack = BATTERY_CURRENT_MEASURES_WHOLE_PACK != 0;
+    batteryConfig.initialSocPercent = BATTERY_INITIAL_SOC_PERCENT;
+    batteryConfig.currentOffsetMa = BATTERY_CURRENT_OFFSET_MA;
+    batteryConfig.dischargeSign = BATTERY_DISCHARGE_SIGN;
+    batteryConfig.maxGapMs = BATTERY_MAX_SAMPLE_GAP_MS;
     batteryConfig.voltageFilterMs = 5000;
     nvs_handle_t batteryNvs=0;
     bool batteryNvsReady=nvs_open("battery",NVS_READWRITE,&batteryNvs)==ESP_OK;
@@ -328,7 +328,7 @@ void storageTask(void *)
     if(!batteryNvsReady) ESP_LOGW(TAG,"BATTERY NVS unavailable; calibration cannot survive reset");
     BatteryEstimator batteryEstimator(batteryConfig);
     ESP_LOGI(TAG, "BATTERY %dS | label=%.0f mAh | INA219 scope=%s | measured capacity=%.0f mAh (0=unknown)",
-             DEMO_BATTERY_SERIES_CELLS, static_cast<double>(batteryConfig.designCapacityMah),
+             BATTERY_SERIES_CELLS, static_cast<double>(batteryConfig.designCapacityMah),
              batteryConfig.measuresWholePack ? "PACK" : "MOTOR",
              static_cast<double>(batteryConfig.measuredCapacityMah));
     StorageSnapshot status = {};
@@ -504,7 +504,7 @@ void telemetryTask(void *)
         powerReading = storage.power;
         const bool powerValid = storageFresh && storage.powerValid;
         BatteryTelemetry battery;
-        battery.wholePackCurrent = DEMO_BATTERY_CURRENT_MEASURES_WHOLE_PACK != 0;
+        battery.wholePackCurrent = BATTERY_CURRENT_MEASURES_WHOLE_PACK != 0;
         if (powerValid && storage.battery.socValid) {
             battery.socPercent = storage.battery.socPercent;
             battery.coulombCounting = storage.battery.method == BatterySocMethod::CoulombCount;
@@ -646,8 +646,8 @@ void telemetryTask(void *)
         ESP_LOGD(TAG, "SERVO roll_valid=%s | target=%.0f deg | pulse_cmd=%.1f us",
                  snapshot.rollValid ? "YES" : "NO",
                  static_cast<double>(snapshot.servoTargetDegrees),
-                 static_cast<double>(DEMO_SERVO_MIN_PULSE_US + snapshot.servoDegrees / 180.0F *
-                     (DEMO_SERVO_MAX_PULSE_US - DEMO_SERVO_MIN_PULSE_US)));
+                 static_cast<double>(SERVO_MIN_PULSE_US + snapshot.servoDegrees / 180.0F *
+                     (SERVO_MAX_PULSE_US - SERVO_MIN_PULSE_US)));
 
         ESP_LOGD(TAG, "GPS UART status=%s | RX=%lu B | NMEA_OK=%lu | rejected=%lu | rx_age=%ld ms | nmea_age=%ld ms",
                  gpsStatusName(gpsDiagnostics.status),
@@ -879,9 +879,9 @@ void controlTask(void *)
             throttle = 0;
         } else if (kInvertThrottleDirection) {
             throttle = (throttle <= 100U) ? (100U - throttle) : 0U;
-            int bounded = raw < DEMO_THROTTLE_ADC_MIN ? DEMO_THROTTLE_ADC_MIN :
-                          raw > DEMO_THROTTLE_ADC_MAX ? DEMO_THROTTLE_ADC_MAX : raw;
-            raw = DEMO_THROTTLE_ADC_MAX - (bounded - DEMO_THROTTLE_ADC_MIN);
+            int bounded = raw < THROTTLE_ADC_MIN ? THROTTLE_ADC_MIN :
+                          raw > THROTTLE_ADC_MAX ? THROTTLE_ADC_MAX : raw;
+            raw = THROTTLE_ADC_MAX - (bounded - THROTTLE_ADC_MIN);
         }
 
         if (state != ControlState::Fault && state != ControlState::SensorWait) {
@@ -904,10 +904,10 @@ void controlTask(void *)
                     ESP_LOGI(TAG, "ARMED: zero throttle detected; throttle may now start motor.");
                 }
             } else {
-                const int boundedRaw = raw < DEMO_THROTTLE_ADC_MIN ? DEMO_THROTTLE_ADC_MIN :
-                                       raw > DEMO_THROTTLE_ADC_MAX ? DEMO_THROTTLE_ADC_MAX : raw;
-                const float target = (boundedRaw - DEMO_THROTTLE_ADC_MIN) * 1000.0F /
-                                     (DEMO_THROTTLE_ADC_MAX - DEMO_THROTTLE_ADC_MIN);
+                const int boundedRaw = raw < THROTTLE_ADC_MIN ? THROTTLE_ADC_MIN :
+                                       raw > THROTTLE_ADC_MAX ? THROTTLE_ADC_MAX : raw;
+                const float target = (boundedRaw - THROTTLE_ADC_MIN) * 1000.0F /
+                                     (THROTTLE_ADC_MAX - THROTTLE_ADC_MIN);
                 filteredThrottle += 0.2F * (target - filteredThrottle);
 
                 if (state == ControlState::Ready && throttle >= kStartThrottle &&
