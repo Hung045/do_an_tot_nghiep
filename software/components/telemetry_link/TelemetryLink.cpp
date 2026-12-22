@@ -34,7 +34,7 @@ void formatCoordinate(double coordinate, bool valid, char *output, size_t output
 esp_err_t TelemetryLink::initialize(const char *brokerUri)
 {
     if (brokerUri == nullptr ||
-        CONFIG_DEMO_WIFI_SSID[0] == '\0') {
+        CONFIG_VEHICLE_WIFI_SSID[0] == '\0') {
         ESP_LOGE(TAG, "Set Wi-Fi SSID in menuconfig > Vehicle telemetry");
         return ESP_ERR_INVALID_ARG;
     }
@@ -46,14 +46,14 @@ esp_err_t TelemetryLink::initialize(const char *brokerUri)
     std::memcpy(brokerUri_, brokerUri, brokerUriLength + 1);
 
     wifi_config_t wifiConfig = {};
-    const size_t ssidLength = std::strlen(CONFIG_DEMO_WIFI_SSID);
-    const size_t passwordLength = std::strlen(CONFIG_DEMO_WIFI_PASSWORD);
+    const size_t ssidLength = std::strlen(CONFIG_VEHICLE_WIFI_SSID);
+    const size_t passwordLength = std::strlen(CONFIG_VEHICLE_WIFI_PASSWORD);
     if (ssidLength > sizeof(wifiConfig.sta.ssid) ||
         passwordLength >= sizeof(wifiConfig.sta.password)) {
         return ESP_ERR_INVALID_ARG;
     }
-    std::memcpy(wifiConfig.sta.ssid, CONFIG_DEMO_WIFI_SSID, ssidLength);
-    std::memcpy(wifiConfig.sta.password, CONFIG_DEMO_WIFI_PASSWORD, passwordLength);
+    std::memcpy(wifiConfig.sta.ssid, CONFIG_VEHICLE_WIFI_SSID, ssidLength);
+    std::memcpy(wifiConfig.sta.password, CONFIG_VEHICLE_WIFI_PASSWORD, passwordLength);
 
     esp_err_t err = nvs_flash_init();
     if (err != ESP_OK) {
