@@ -9,7 +9,7 @@
 | MPU lỗi | Dừng ngay; cần 3 mẫu tốt trải trên ≥40 ms trong hạn 200 ms để phục hồi; yêu cầu ga về 0 trước khi chạy lại |
 | Khóa lỗi | Lỗi MPU kéo dài, thiếu MPU bắt buộc, lỗi ADC/đầu ra hoặc ngã → `FAULT_LOCKED`; sửa nguyên nhân rồi reset |
 | Đèn | Dưới 30 lux bật, trên 60 lux tắt, ở giữa giữ trạng thái; mất BH1750 thì bật dự phòng; khóa lỗi thì nhấp nháy |
-| Servo | Bù ngang tuyệt đối 1:1 theo roll kết hợp gyro + gia tốc kế: mục tiêu 90° − roll; tâm 90°, giới hạn 20–160° (bù danh định tối đa ±70°); về tâm khi roll sau lọc ≤0,5°, rời tâm khi ≥1° (trị tuyệt đối); giữ mục tiêu nếu thay đổi <0,25°; mất dữ liệu/khóa lỗi thì về tâm |
+| Servo | Bù ngang tuyệt đối 1:1 theo roll kết hợp gyro + gia tốc kế: mục tiêu 90° + roll; tâm 90°, giới hạn 20–160° (bù danh định tối đa ±70°); về tâm khi roll sau lọc ≤0,5°, rời tâm khi ≥1° (trị tuyệt đối); giữ mục tiêu nếu thay đổi <0,25°; mất dữ liệu/khóa lỗi thì về tâm |
 | GPS | Đọc vị trí và tốc độ, hiển thị bản đồ; phân biệt chưa nhận dữ liệu GPS, chưa có fix và dữ liệu cũ |
 | INA219 | Đo điện áp và dòng toàn mạch/pin qua shunt R100 (100 mΩ), cấu hình PACK; chưa ngắt quá dòng |
 | SOC/SOH | Pin 18650 3S, nhãn 10800 mAh, mốc hiển thị 9,6–12,6 V: SOC điện áp có lọc hoặc tích phân dòng khi INA219 đo toàn mạch và xác nhận mốc; SOH từ dung lượng nhập/chu kỳ đo đầy–cạn có xác nhận; NVS lưu dung lượng và checkpoint SOC |

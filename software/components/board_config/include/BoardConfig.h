@@ -23,7 +23,7 @@
 #define SERVO_MIN_PULSE_US       500U
 #define SERVO_MAX_PULSE_US       2500U
 #define SERVO_GAIN               1.0F
-#define SERVO_DIRECTION          -1
+#define SERVO_DIRECTION           1
 #define SERVO_ROLL_ZERO_DEG      0.0F
 #define SERVO_DEADBAND_DEG       0.5F
 #define SERVO_CENTER_EXIT_DEG    1.0F

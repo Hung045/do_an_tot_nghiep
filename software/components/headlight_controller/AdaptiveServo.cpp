@@ -23,6 +23,7 @@ static_assert(SERVO_CENTER_EXIT_DEG > SERVO_DEADBAND_DEG &&
 static_assert(SERVO_RATE_DEG_PER_SEC > 0 && SERVO_FILTER_MS > 0 &&
               SERVO_GAIN >= 0 && SERVO_DEADBAND_DEG >= 0);
 
+// Đổi góc lệnh thành độ rộng xung rồi quy đổi sang duty LEDC.
 uint32_t angleDuty(float degrees)
 {
     const float pulse = SERVO_MIN_PULSE_US + degrees / 180.0F *
@@ -31,11 +32,12 @@ uint32_t angleDuty(float degrees)
 }
 }
 
+// Khởi tạo PWM 50 Hz với xung tương ứng góc tâm.
 esp_err_t AdaptiveServo::initialize()
 {
     ready_ = tracking_ = false;
     angle_ = target_ = SERVO_CENTER_DEG;
-    filteredRoll_ = 0;
+    filteredRoll_ = 0.0F;
     centered_ = true;
     ledc_timer_config_t timer = {};
     timer.speed_mode = kMode;
@@ -61,36 +63,22 @@ esp_err_t AdaptiveServo::initialize()
     return ESP_OK;
 }
 
-esp_err_t AdaptiveServo::writeAngle(float degrees)
-{
-    esp_err_t err = ledc_set_duty(kMode, kChannel, angleDuty(degrees));
-    if (err == ESP_OK) err = ledc_update_duty(kMode, kChannel);
-    if (err != ESP_OK) {
-        ledc_stop(kMode, kChannel, 0);
-        ready_ = tracking_ = false;
-    }
-    return err;
-}
-
+// Lọc roll, tính góc bù và giới hạn tốc độ đổi góc lệnh.
 esp_err_t AdaptiveServo::update(float rollDegrees, bool imuValid, bool fault, uint32_t elapsedMs)
 {
     if (!ready_) return ESP_ERR_INVALID_STATE;
-    // Cap elapsed time so a delayed control iteration cannot command a large jump.
+    // Giới hạn bước quay khi vòng điều khiển chạy trễ.
     const float dtMs = static_cast<float>(std::min<uint32_t>(elapsedMs, 50U));
     tracking_ = imuValid && !fault && std::isfinite(rollDegrees) && std::fabs(rollDegrees) < 60.0F;
     if (tracking_) {
         const float roll = rollDegrees - SERVO_ROLL_ZERO_DEG;
         filteredRoll_ += dtMs / (SERVO_FILTER_MS + dtMs) * (roll - filteredRoll_);
-        // Separate enter/exit thresholds prevent repeated movements near upright.
+        // Dùng hai ngưỡng quanh tâm để giảm rung khi xe gần như đứng thẳng.
         const float magnitude = std::fabs(filteredRoll_);
         if (magnitude <= SERVO_DEADBAND_DEG) centered_ = true;
         else if (magnitude >= SERVO_CENTER_EXIT_DEG) centered_ = false;
-        if (centered_) {
-            // Always return exactly to center, even for a sub-hysteresis remainder.
-            target_ = SERVO_CENTER_DEG;
-        } else {
-            // Absolute roll compensation avoids history-dependent offsets after
-            // reaching a mechanical command limit and then leaning back.
+        if (!centered_) {
+            // Tính bù từ roll hiện tại để góc không bị lệch sau khi chạm giới hạn.
             const float candidate = std::clamp(
                 SERVO_CENTER_DEG + SERVO_DIRECTION * SERVO_GAIN * filteredRoll_,
                 SERVO_MIN_DEG, SERVO_MAX_DEG);
@@ -98,14 +86,23 @@ esp_err_t AdaptiveServo::update(float rollDegrees, bool imuValid, bool fault, ui
                 target_ = candidate;
         }
     } else {
-        filteredRoll_ = 0;
+        filteredRoll_ = 0.0F;
         centered_ = true;
-        target_ = SERVO_CENTER_DEG;
     }
+    // Về đúng góc tâm cả khi phần chênh còn nhỏ hơn ngưỡng cập nhật.
+    if (centered_) target_ = SERVO_CENTER_DEG;
     const float step = SERVO_RATE_DEG_PER_SEC * dtMs / 1000.0F;
     const float next = angle_ + std::clamp(target_ - angle_, -step, step);
     if (std::fabs(next - angle_) < 0.001F) return ESP_OK;
-    const esp_err_t err = writeAngle(next);
-    if (err == ESP_OK) angle_ = next;
+
+    // Chỉ lưu góc lệnh mới khi PWM đã cập nhật thành công.
+    esp_err_t err = ledc_set_duty(kMode, kChannel, angleDuty(next));
+    if (err == ESP_OK) err = ledc_update_duty(kMode, kChannel);
+    if (err == ESP_OK) {
+        angle_ = next;
+    } else {
+        ledc_stop(kMode, kChannel, 0);
+        ready_ = tracking_ = false;
+    }
     return err;
 }
