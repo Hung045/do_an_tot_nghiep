@@ -11,8 +11,8 @@ constexpr uint32_t kMagic = 0x334C4E4AU; // JNL3: UTC in formerly reserved bytes
 constexpr uint32_t kV2Magic = 0x324C4E4AU;
 constexpr uint32_t kStartupMagic = 0x3154534AU; // JST1: dedicated startup slots, same payload.
 constexpr uint32_t kLegacyMagic = 0x314D4C54U;
-static_assert(DEMO_AT24C512_CAPACITY_BYTES == 65536U);
-static_assert(FlightRecorder::kSlots * 64U == DEMO_AT24C512_CAPACITY_BYTES);
+static_assert(AT24C512_CAPACITY_BYTES == 65536U);
+static_assert(FlightRecorder::kSlots * 64U == AT24C512_CAPACITY_BYTES);
 static_assert(FlightRecorder::kSampleSlots + FlightRecorder::kStartupSlots +
               FlightRecorder::kEventSlots + 1U == FlightRecorder::kSlots);
 constexpr uint16_t kPrimarySampleSlots = FlightRecorder::kStartupStart;
@@ -135,7 +135,7 @@ esp_err_t FlightRecorder::writeSlot(uint16_t slot, const JournalRecord &record) 
 }
 esp_err_t FlightRecorder::initialize() {
     initialized_=false;
-    auto err=BoardI2c::initialize(DEMO_AUX_I2C_PORT); if(err!=ESP_OK) return err;
+    auto err=BoardI2c::initialize(AUX_I2C_PORT); if(err!=ESP_OK) return err;
     sampleNext_=eventNext_=0; sequence_=0; session_=1;
     frozen_=markerPending_=false; marker_=JournalRecord{};
     firstFixSaved_=false;
