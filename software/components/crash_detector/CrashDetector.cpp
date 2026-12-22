@@ -17,16 +17,19 @@ constexpr float kCrashTiltDegrees = 60.0F;
 constexpr uint32_t kCrashConfirmMs = 200;
 static_assert(MPU_ROLL_FILTER_MS > 0);
 
+// Đưa góc về khoảng -180° đến 180° để tính sai lệch qua biên.
 float wrapDegrees(float angle)
 {
     return std::remainder(angle, 360.0F);
 }
 
+// Ghép byte cao và byte thấp thành số nguyên có dấu 16 bit.
 constexpr int16_t decodeSigned16(uint8_t high, uint8_t low)
 {
     return static_cast<int16_t>((static_cast<uint16_t>(high) << 8) | low);
 }
 
+// Lấy khóa I²C rồi ghi một giá trị vào thanh ghi MPU6050.
 esp_err_t writeRegister(uint8_t registerAddress, uint8_t value)
 {
     BoardI2c::LockGuard lock(kI2cPort, pdMS_TO_TICKS(100));
@@ -45,6 +48,7 @@ esp_err_t writeRegister(uint8_t registerAddress, uint8_t value)
 
 } // namespace
 
+// Kiểm tra mã nhận diện MPU6050 rồi ghi các thanh ghi cấu hình.
 esp_err_t CrashDetector::initialize()
 {
     available_ = false;
@@ -102,6 +106,7 @@ esp_err_t CrashDetector::initialize()
     return ESP_OK;
 }
 
+// Xác nhận xe ngã khi góc tilt duy trì từ ngưỡng trở lên đủ lâu.
 esp_err_t CrashDetector::update(float *tiltDegrees, bool *crashDetected)
 {
     if (tiltDegrees == nullptr || crashDetected == nullptr) {
@@ -135,6 +140,7 @@ esp_err_t CrashDetector::update(float *tiltDegrees, bool *crashDetected)
     return ESP_OK;
 }
 
+// Đọc dữ liệu MPU6050 trong một lượt rồi tính tilt và roll đã lọc.
 esp_err_t CrashDetector::readOrientation(float *tiltDegrees)
 {
     // Coherent accel, temperature (unused), and gyro burst: 0x3B..0x48.

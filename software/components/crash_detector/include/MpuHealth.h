@@ -1,10 +1,12 @@
 #pragma once
 #include <cstdint>
 
-// Pure timing policy; the caller must stop motor outputs while recovering.
+// Theo dõi lỗi và phục hồi MPU để vòng điều khiển giữ motor dừng khi cần.
 class MpuHealth {
 public:
+    // Các trạng thái MPU gồm hoạt động, chờ phục hồi và lỗi chốt.
     enum class State { Healthy, Recovering, Fault };
+    // Cập nhật trạng thái theo mẫu mới và thời gian kể từ khi đọc lỗi.
     State update(bool valid, uint32_t nowMs)
     {
         if (state_ == State::Fault) return state_;
