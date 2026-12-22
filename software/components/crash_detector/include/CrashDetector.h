@@ -12,7 +12,7 @@ public:
     float rollDegrees() const { return rollDegrees_; }
 
 private:
-    esp_err_t readTiltDegrees(float *tiltDegrees);
+    esp_err_t readOrientation(float *tiltDegrees);
 
     bool tiltTiming_ = false;
     bool available_ = false;
