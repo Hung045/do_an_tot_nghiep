@@ -12,6 +12,7 @@ constexpr i2c_port_t kI2cPort = AUX_I2C_PORT;
 constexpr uint32_t kWriteCycleDelayMs = 22;
 } // namespace
 
+// Gửi địa chỉ ô nhớ rồi đọc dữ liệu qua cùng một giao dịch I²C.
 esp_err_t DataLogger::readBytes(uint16_t address, uint8_t *data, size_t length)
 {
     if (data == nullptr || length == 0U ||
@@ -38,6 +39,7 @@ esp_err_t DataLogger::readBytes(uint16_t address, uint8_t *data, size_t length)
         pdMS_TO_TICKS(200));
 }
 
+// Ghi từng phần theo trang và chờ EEPROM xử lý xong sau mỗi lần ghi.
 esp_err_t DataLogger::writeBytes(
     uint16_t address,
     const uint8_t *data,
@@ -74,8 +76,6 @@ esp_err_t DataLogger::writeBytes(
                 return err;
             }
         }
-        // Allow a margin beyond the AT24C512N's specified write-cycle time.
-        // A fixed delay avoids probe transactions on the shared sensor bus.
         vTaskDelay(pdMS_TO_TICKS(kWriteCycleDelayMs) + 1);
 
         address = static_cast<uint16_t>(address + chunkLength);

@@ -449,7 +449,7 @@ void storageTask(void *)
             dumpSlot=0; dumped=dumpSkipped=0; dumpMaxSequence=dataLogger.sequence();
             ESP_LOGI(TAG,"EEPROM DUMP BEGIN | order=physical slots; sort by session/seq | bound=%lu",
                      static_cast<unsigned long>(dumpMaxSequence));
-            FlightRecorder::printCsvHeader();
+            std::puts(FlightRecorder::kCsvHeader);
         }
         if(dumpSlot<FlightRecorder::kSlots) {
             JournalRecord r; const auto err=dataLogger.readSlot(dumpSlot,&r);
