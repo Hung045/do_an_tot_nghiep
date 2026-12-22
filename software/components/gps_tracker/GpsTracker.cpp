@@ -91,10 +91,10 @@ esp_err_t GpsTracker::initialize()
     uartError_ = false;
     receivedAny_ = receivedNmea_ = receivedNavigation_ = receivedGga_ = false;
     diagnostics_ = {};
-    const auto uartPort = static_cast<uart_port_t>(DEMO_GPS_UART_PORT);
+    const auto uartPort = static_cast<uart_port_t>(GPS_UART_PORT);
 
     uart_config_t config = {};
-    config.baud_rate = DEMO_GPS_BAUD_RATE;
+    config.baud_rate = GPS_BAUD_RATE;
     config.data_bits = UART_DATA_8_BITS;
     config.parity = UART_PARITY_DISABLE;
     config.stop_bits = UART_STOP_BITS_1;
@@ -107,8 +107,8 @@ esp_err_t GpsTracker::initialize()
     }
     err = uart_set_pin(
         uartPort,
-        DEMO_GPS_UART_TX_GPIO,
-        DEMO_GPS_UART_RX_GPIO,
+        GPS_UART_TX_GPIO,
+        GPS_UART_RX_GPIO,
         UART_PIN_NO_CHANGE,
         UART_PIN_NO_CHANGE);
     if (err != ESP_OK) {
@@ -137,7 +137,7 @@ esp_err_t GpsTracker::initialize()
     lastFixAt_ = lastSpeedAt_ = 0;
     initialized_ = true;
     ESP_LOGI("GpsTracker", "UART%d RX=%d <- GPS TX, TX=%d -> GPS RX, %d baud; waiting for NMEA",
-             DEMO_GPS_UART_PORT, DEMO_GPS_UART_RX_GPIO, DEMO_GPS_UART_TX_GPIO, DEMO_GPS_BAUD_RATE);
+             GPS_UART_PORT, GPS_UART_RX_GPIO, GPS_UART_TX_GPIO, GPS_BAUD_RATE);
     return ESP_OK;
 }
 
@@ -185,7 +185,7 @@ esp_err_t GpsTracker::readFix(GpsFix *fix)
     if (!initialized_) return ESP_ERR_INVALID_STATE;
     uartError_ = false;
 
-    const auto uartPort = static_cast<uart_port_t>(DEMO_GPS_UART_PORT);
+    const auto uartPort = static_cast<uart_port_t>(GPS_UART_PORT);
     uint8_t bytes[128];
     size_t totalRead = 0;
     constexpr size_t kMaxDrainBytes = kUartBufferSize * 2U;
