@@ -21,13 +21,13 @@ struct BusState {
 };
 
 BusState buses[2];
-static_assert(DEMO_MPU_I2C_PORT == I2C_NUM_0 && DEMO_AUX_I2C_PORT == I2C_NUM_1);
+static_assert(MPU_I2C_PORT == I2C_NUM_0 && AUX_I2C_PORT == I2C_NUM_1);
 constexpr gpio_num_t assignedPins[] = {
-    DEMO_MPU_I2C_SDA_GPIO, DEMO_MPU_I2C_SCL_GPIO,
-    DEMO_AUX_I2C_SDA_GPIO, DEMO_AUX_I2C_SCL_GPIO,
-    DEMO_THROTTLE_GPIO, DEMO_MOTOR_PWM_GPIO, DEMO_HEADLIGHT_PWM_GPIO,
-    DEMO_RELAY_GPIO, DEMO_GPS_UART_TX_GPIO, DEMO_GPS_UART_RX_GPIO,
-    DEMO_HEADLIGHT_SERVO_GPIO
+    MPU_I2C_SDA_GPIO, MPU_I2C_SCL_GPIO,
+    AUX_I2C_SDA_GPIO, AUX_I2C_SCL_GPIO,
+    THROTTLE_GPIO, MOTOR_PWM_GPIO, HEADLIGHT_PWM_GPIO,
+    RELAY_GPIO, GPS_UART_TX_GPIO, GPS_UART_RX_GPIO,
+    HEADLIGHT_SERVO_GPIO
 };
 constexpr bool pinsAreUnique()
 {
@@ -42,7 +42,7 @@ static_assert(pinsAreUnique(), "I2C pins conflict with another peripheral");
 
 bool validPort(i2c_port_t port)
 {
-    return port == DEMO_MPU_I2C_PORT || port == DEMO_AUX_I2C_PORT;
+    return port == MPU_I2C_PORT || port == AUX_I2C_PORT;
 }
 
 } // namespace
@@ -75,11 +75,11 @@ esp_err_t initialize(i2c_port_t port)
     auto &bus = buses[static_cast<unsigned>(port)];
     if (bus.handle != nullptr) return ESP_OK;
 
-    const bool isMpu = port == DEMO_MPU_I2C_PORT;
+    const bool isMpu = port == MPU_I2C_PORT;
     i2c_master_bus_config_t config = {};
     config.i2c_port = port;
-    config.sda_io_num = isMpu ? DEMO_MPU_I2C_SDA_GPIO : DEMO_AUX_I2C_SDA_GPIO;
-    config.scl_io_num = isMpu ? DEMO_MPU_I2C_SCL_GPIO : DEMO_AUX_I2C_SCL_GPIO;
+    config.sda_io_num = isMpu ? MPU_I2C_SDA_GPIO : AUX_I2C_SDA_GPIO;
+    config.scl_io_num = isMpu ? MPU_I2C_SCL_GPIO : AUX_I2C_SCL_GPIO;
     config.clk_source = I2C_CLK_SRC_DEFAULT;
     config.glitch_ignore_cnt = 7;
     config.flags.enable_internal_pullup = true;
@@ -93,7 +93,7 @@ esp_err_t initialize(i2c_port_t port)
     ESP_LOGI("BoardI2c", "I2C%d new master driver %s: SDA=%d SCL=%d, %lu Hz",
              static_cast<int>(port), isMpu ? "MPU6050" : "BH1750/EEPROM/INA219",
              config.sda_io_num, config.scl_io_num,
-             static_cast<unsigned long>(DEMO_I2C_FREQUENCY_HZ));
+             static_cast<unsigned long>(I2C_FREQUENCY_HZ));
     const int sdaLevel = gpio_get_level(config.sda_io_num);
     const int sclLevel = gpio_get_level(config.scl_io_num);
     if (sdaLevel == 0 || sclLevel == 0) {
@@ -114,7 +114,7 @@ esp_err_t deviceFor(i2c_port_t port, uint8_t address, i2c_master_dev_handle_t *d
     if (!validPort(port) || address > 0x7f) return ESP_ERR_INVALID_ARG;
     auto &bus = buses[static_cast<unsigned>(port)];
     if (!bus.handle) return ESP_ERR_INVALID_STATE;
-    const TickType_t cooldown = pdMS_TO_TICKS(port == DEMO_MPU_I2C_PORT ? 20 : 100);
+    const TickType_t cooldown = pdMS_TO_TICKS(port == MPU_I2C_PORT ? 20 : 100);
     if (bus.coolingDown && static_cast<TickType_t>(xTaskGetTickCount() - bus.failedAt) < cooldown)
         return ESP_ERR_TIMEOUT;
     bus.coolingDown = false;
@@ -122,7 +122,7 @@ esp_err_t deviceFor(i2c_port_t port, uint8_t address, i2c_master_dev_handle_t *d
         i2c_device_config_t config = {};
         config.dev_addr_length = I2C_ADDR_BIT_LEN_7;
         config.device_address = address;
-        config.scl_speed_hz = DEMO_I2C_FREQUENCY_HZ;
+        config.scl_speed_hz = I2C_FREQUENCY_HZ;
         const esp_err_t err = i2c_master_bus_add_device(bus.handle, &config, &bus.devices[address]);
         if (err != ESP_OK) return err;
     }
@@ -146,9 +146,9 @@ esp_err_t finish(i2c_port_t port, uint8_t address, const char *operation,
         ++bus.errorCount;
         ++bus.pendingErrors;
         if (!bus.reportedError || static_cast<TickType_t>(now-bus.lastReportAt) >= pdMS_TO_TICKS(2000)) {
-            const bool mpu = port == DEMO_MPU_I2C_PORT;
-            const gpio_num_t sda = mpu ? DEMO_MPU_I2C_SDA_GPIO : DEMO_AUX_I2C_SDA_GPIO;
-            const gpio_num_t scl = mpu ? DEMO_MPU_I2C_SCL_GPIO : DEMO_AUX_I2C_SCL_GPIO;
+            const bool mpu = port == MPU_I2C_PORT;
+            const gpio_num_t sda = mpu ? MPU_I2C_SDA_GPIO : AUX_I2C_SDA_GPIO;
+            const gpio_num_t scl = mpu ? MPU_I2C_SCL_GPIO : AUX_I2C_SCL_GPIO;
             const int sdaAfter = gpio_get_level(sda);
             const int sclAfter = gpio_get_level(scl);
             const char *lineDiagnosis =
@@ -191,9 +191,9 @@ esp_err_t write(i2c_port_t port, uint8_t address, const uint8_t *data, size_t si
     const esp_err_t err = deviceFor(port, address, &device);
     if (err != ESP_OK) return err;
     const TickType_t startedAt = xTaskGetTickCount();
-    const bool mpu = port == DEMO_MPU_I2C_PORT;
-    const gpio_num_t sda = mpu ? DEMO_MPU_I2C_SDA_GPIO : DEMO_AUX_I2C_SDA_GPIO;
-    const gpio_num_t scl = mpu ? DEMO_MPU_I2C_SCL_GPIO : DEMO_AUX_I2C_SCL_GPIO;
+    const bool mpu = port == MPU_I2C_PORT;
+    const gpio_num_t sda = mpu ? MPU_I2C_SDA_GPIO : AUX_I2C_SDA_GPIO;
+    const gpio_num_t scl = mpu ? MPU_I2C_SCL_GPIO : AUX_I2C_SCL_GPIO;
     const int sdaBefore = gpio_get_level(sda);
     const int sclBefore = gpio_get_level(scl);
     const esp_err_t transferErr = i2c_master_transmit(device, data, size, timeoutMs(timeout));
@@ -207,9 +207,9 @@ esp_err_t read(i2c_port_t port, uint8_t address, uint8_t *data, size_t size, Tic
     const esp_err_t err = deviceFor(port, address, &device);
     if (err != ESP_OK) return err;
     const TickType_t startedAt = xTaskGetTickCount();
-    const bool mpu = port == DEMO_MPU_I2C_PORT;
-    const gpio_num_t sda = mpu ? DEMO_MPU_I2C_SDA_GPIO : DEMO_AUX_I2C_SDA_GPIO;
-    const gpio_num_t scl = mpu ? DEMO_MPU_I2C_SCL_GPIO : DEMO_AUX_I2C_SCL_GPIO;
+    const bool mpu = port == MPU_I2C_PORT;
+    const gpio_num_t sda = mpu ? MPU_I2C_SDA_GPIO : AUX_I2C_SDA_GPIO;
+    const gpio_num_t scl = mpu ? MPU_I2C_SCL_GPIO : AUX_I2C_SCL_GPIO;
     const int sdaBefore = gpio_get_level(sda);
     const int sclBefore = gpio_get_level(scl);
     const esp_err_t transferErr = i2c_master_receive(device, data, size, timeoutMs(timeout));
@@ -224,9 +224,9 @@ esp_err_t writeRead(i2c_port_t port, uint8_t address, const uint8_t *tx, size_t 
     const esp_err_t err = deviceFor(port, address, &device);
     if (err != ESP_OK) return err;
     const TickType_t startedAt = xTaskGetTickCount();
-    const bool mpu = port == DEMO_MPU_I2C_PORT;
-    const gpio_num_t sda = mpu ? DEMO_MPU_I2C_SDA_GPIO : DEMO_AUX_I2C_SDA_GPIO;
-    const gpio_num_t scl = mpu ? DEMO_MPU_I2C_SCL_GPIO : DEMO_AUX_I2C_SCL_GPIO;
+    const bool mpu = port == MPU_I2C_PORT;
+    const gpio_num_t sda = mpu ? MPU_I2C_SDA_GPIO : AUX_I2C_SDA_GPIO;
+    const gpio_num_t scl = mpu ? MPU_I2C_SCL_GPIO : AUX_I2C_SCL_GPIO;
     const int sdaBefore = gpio_get_level(sda);
     const int sclBefore = gpio_get_level(scl);
     const esp_err_t transferErr =
