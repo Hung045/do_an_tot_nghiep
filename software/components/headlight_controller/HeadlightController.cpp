@@ -20,12 +20,13 @@ constexpr uint32_t kPwmMaximumDuty = (1U << PWM_RESOLUTION_BITS) - 1U;
 
 constexpr uint8_t kBh1750PowerOn = 0x01;
 constexpr uint8_t kBh1750ContHighResMode = 0x10;
+static_assert(BH1750_ADDRESS == 0x23 || BH1750_ADDRESS == 0x5C);
+constexpr uint8_t kBh1750Addresses[] = {BH1750_ADDRESS, BH1750_ADDRESS == 0x23 ? 0x5C : 0x23};
 
 constexpr float kDarkTurnOnLux = 30.0F;
 constexpr float kBrightTurnOffLux = 60.0F;
 constexpr uint32_t kFaultBlinkHalfPeriodTicks = 12U;
 
-uint8_t sActiveBh1750Addr = BH1750_ADDRESS;
 float sLastValidLux = -1.0F;
 TickType_t sLastLuxReadTicks = 0;
 
@@ -38,7 +39,7 @@ bool tryInitBh1750At(uint8_t addr)
     }
     vTaskDelay(pdMS_TO_TICKS(10));
     cmd = kBh1750ContHighResMode;
-    return (BoardI2c::write(kI2cPort, addr, &cmd, 1, pdMS_TO_TICKS(50)) == ESP_OK);
+    return BoardI2c::write(kI2cPort, addr, &cmd, 1, pdMS_TO_TICKS(50)) == ESP_OK;
 }
 
 } // namespace
@@ -67,8 +68,6 @@ esp_err_t HeadlightController::initialize()
     channel.channel = kChannel;
     channel.intr_type = LEDC_INTR_DISABLE;
     channel.timer_sel = kTimer;
-    channel.duty = 0;
-    channel.hpoint = 0;
 
     err = ledc_channel_config(&channel);
     if (err != ESP_OK) {
@@ -76,25 +75,23 @@ esp_err_t HeadlightController::initialize()
         return err;
     }
 
-    bh1750Ready_ = false;
+    bh1750Address_ = 0;
     const esp_err_t busErr = BoardI2c::initialize(kI2cPort);
     if (busErr == ESP_OK) {
         BoardI2c::LockGuard lock(kI2cPort);
         if (lock.isLocked()) {
-            if (tryInitBh1750At(0x23)) {
-                sActiveBh1750Addr = 0x23;
-                bh1750Ready_ = true;
-            } else if (tryInitBh1750At(0x5C)) {
-                sActiveBh1750Addr = 0x5C;
-                bh1750Ready_ = true;
+            for (const uint8_t address : kBh1750Addresses) {
+                if (!tryInitBh1750At(address)) continue;
+                bh1750Address_ = address;
+                break;
             }
         }
     } else {
         ESP_LOGW(TAG, "Light sensor bus unavailable: %s", esp_err_to_name(busErr));
     }
 
-    if (bh1750Ready_) {
-        ESP_LOGI(TAG, "BH1750 initialized at 0x%02X", sActiveBh1750Addr);
+    if (bh1750Address_ != 0) {
+        ESP_LOGI(TAG, "BH1750 initialized at 0x%02X", static_cast<unsigned>(bh1750Address_));
         vTaskDelay(pdMS_TO_TICKS(180));
         sLastValidLux = readAmbientLux();
         sLastLuxReadTicks = xTaskGetTickCount();
@@ -111,7 +108,7 @@ float HeadlightController::readAmbientLux()
 {
     BoardI2c::LockGuard lock(kI2cPort, pdMS_TO_TICKS(50));
     uint8_t rawData[2] = {};
-    if (!lock.isLocked() || BoardI2c::read(kI2cPort, sActiveBh1750Addr, rawData,
+    if (!lock.isLocked() || BoardI2c::read(kI2cPort, bh1750Address_, rawData,
                                          sizeof(rawData), pdMS_TO_TICKS(30)) != ESP_OK)
         return -1.0F;
     const uint16_t rawCounts = (static_cast<uint16_t>(rawData[0]) << 8) | rawData[1];
@@ -123,7 +120,7 @@ esp_err_t HeadlightController::updateAutoHeadlight(bool isFault, float &lux, uin
 {
     const TickType_t now = xTaskGetTickCount();
 
-    if (bh1750Ready_ && static_cast<TickType_t>(now - sLastLuxReadTicks) >= pdMS_TO_TICKS(200)) {
+    if (bh1750Address_ != 0 && static_cast<TickType_t>(now - sLastLuxReadTicks) >= pdMS_TO_TICKS(200)) {
         sLastValidLux = readAmbientLux();
         sLastLuxReadTicks = now;
     }
@@ -131,16 +128,11 @@ esp_err_t HeadlightController::updateAutoHeadlight(bool isFault, float &lux, uin
     lux = sLastValidLux;
 
     if (isFault) {
-        blinkTickCount_++;
-        if (blinkTickCount_ >= kFaultBlinkHalfPeriodTicks) {
-            blinkTickCount_ = 0;
-            blinkPhaseOn_ = !blinkPhaseOn_;
-        }
-        currentDuty_ = blinkPhaseOn_ ? 100U : 0U;
+        blinkTickCount_ = (blinkTickCount_ + 1U) % (2U * kFaultBlinkHalfPeriodTicks);
+        currentDuty_ = blinkTickCount_ >= kFaultBlinkHalfPeriodTicks ? 100U : 0U;
     } else {
         blinkTickCount_ = 0;
-        blinkPhaseOn_ = false;
-        if (bh1750Ready_ && lux >= 0.0F) {
+        if (bh1750Address_ != 0 && lux >= 0.0F) {
             if (lux < kDarkTurnOnLux) lightOnState_ = true;
             else if (lux > kBrightTurnOffLux) lightOnState_ = false;
             currentDuty_ = lightOnState_ ? std::min<uint32_t>(currentDuty_ + 5U, 100U)

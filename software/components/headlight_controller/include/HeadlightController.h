@@ -15,9 +15,8 @@ private:
     // Đọc độ rọi theo lux hoặc trả -1 khi giao tiếp thất bại.
     float readAmbientLux();
 
-    bool bh1750Ready_ = false;
+    uint8_t bh1750Address_ = 0; // 0 khi chưa tìm thấy cảm biến.
     bool lightOnState_ = false;
     uint32_t currentDuty_ = 0;
     uint32_t blinkTickCount_ = 0;
-    bool blinkPhaseOn_ = false;
 };
