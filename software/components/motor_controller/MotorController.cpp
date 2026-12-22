@@ -7,10 +7,10 @@
 
 namespace {
 
-constexpr uint32_t kPwmMaximumDuty = (1U << DEMO_PWM_RESOLUTION_BITS) - 1U;
-static_assert(DEMO_THROTTLE_ADC_MIN >= 0 &&
-              DEMO_THROTTLE_ADC_MIN < DEMO_THROTTLE_ADC_MAX &&
-              DEMO_THROTTLE_ADC_MAX <= 4095, "Invalid throttle ADC calibration");
+constexpr uint32_t kPwmMaximumDuty = (1U << PWM_RESOLUTION_BITS) - 1U;
+static_assert(THROTTLE_ADC_MIN >= 0 &&
+              THROTTLE_ADC_MIN < THROTTLE_ADC_MAX &&
+              THROTTLE_ADC_MAX <= 4095, "Invalid throttle ADC calibration");
 
 } // namespace
 
@@ -21,7 +21,7 @@ esp_err_t MotorController::initialize()
     if (err != ESP_OK) {
         return err;
     }
-    err = gpio_set_direction(DEMO_RELAY_GPIO, GPIO_MODE_OUTPUT);
+    err = gpio_set_direction(RELAY_GPIO, GPIO_MODE_OUTPUT);
     if (err != ESP_OK) {
         return err;
     }
@@ -37,16 +37,16 @@ esp_err_t MotorController::initialize()
     adc_oneshot_chan_cfg_t throttleConfig = {};
     throttleConfig.atten = ADC_ATTEN_DB_12;
     throttleConfig.bitwidth = ADC_BITWIDTH_DEFAULT;
-    err = adc_oneshot_config_channel(adcHandle_, DEMO_THROTTLE_ADC_CHANNEL, &throttleConfig);
+    err = adc_oneshot_config_channel(adcHandle_, THROTTLE_ADC_CHANNEL, &throttleConfig);
     if (err != ESP_OK) {
         return err;
     }
 
     ledc_timer_config_t timer = {};
     timer.speed_mode = LEDC_LOW_SPEED_MODE;
-    timer.duty_resolution = static_cast<ledc_timer_bit_t>(DEMO_PWM_RESOLUTION_BITS);
+    timer.duty_resolution = static_cast<ledc_timer_bit_t>(PWM_RESOLUTION_BITS);
     timer.timer_num = LEDC_TIMER_0;
-    timer.freq_hz = DEMO_PWM_FREQUENCY_HZ;
+    timer.freq_hz = PWM_FREQUENCY_HZ;
     timer.clk_cfg = LEDC_AUTO_CLK;
     err = ledc_timer_config(&timer);
     if (err != ESP_OK) {
@@ -54,7 +54,7 @@ esp_err_t MotorController::initialize()
     }
 
     ledc_channel_config_t motorChannel = {};
-    motorChannel.gpio_num = DEMO_MOTOR_PWM_GPIO;
+    motorChannel.gpio_num = MOTOR_PWM_GPIO;
     motorChannel.speed_mode = LEDC_LOW_SPEED_MODE;
     motorChannel.channel = LEDC_CHANNEL_0;
     motorChannel.intr_type = LEDC_INTR_DISABLE;
@@ -74,7 +74,7 @@ esp_err_t MotorController::readThrottleRaw(int *raw)
         return ESP_ERR_INVALID_STATE;
     }
 
-    return adc_oneshot_read(adcHandle_, DEMO_THROTTLE_ADC_CHANNEL, raw);
+    return adc_oneshot_read(adcHandle_, THROTTLE_ADC_CHANNEL, raw);
 }
 
 esp_err_t MotorController::readThrottlePercent(uint32_t *percent, int *rawSample)
@@ -91,13 +91,13 @@ esp_err_t MotorController::readThrottlePercent(uint32_t *percent, int *rawSample
     if (rawSample != nullptr) {
         *rawSample = raw;
     }
-    if (raw <= DEMO_THROTTLE_ADC_MIN) {
+    if (raw <= THROTTLE_ADC_MIN) {
         *percent = 0;
-    } else if (raw >= DEMO_THROTTLE_ADC_MAX) {
+    } else if (raw >= THROTTLE_ADC_MAX) {
         *percent = 100;
     } else {
-        *percent = static_cast<uint32_t>(raw - DEMO_THROTTLE_ADC_MIN) * 100U /
-                   (DEMO_THROTTLE_ADC_MAX - DEMO_THROTTLE_ADC_MIN);
+        *percent = static_cast<uint32_t>(raw - THROTTLE_ADC_MIN) * 100U /
+                   (THROTTLE_ADC_MAX - THROTTLE_ADC_MIN);
     }
     return ESP_OK;
 }
@@ -132,7 +132,7 @@ esp_err_t MotorController::setMotorDutyPermille(uint32_t permille)
 
 esp_err_t MotorController::setMotorPowerEnabled(bool enabled)
 {
-    const uint32_t activeLevel = DEMO_RELAY_ACTIVE_LEVEL;
+    const uint32_t activeLevel = RELAY_ACTIVE_LEVEL;
     const uint32_t inactiveLevel = activeLevel == 0U ? 1U : 0U;
-    return gpio_set_level(DEMO_RELAY_GPIO, enabled ? activeLevel : inactiveLevel);
+    return gpio_set_level(RELAY_GPIO, enabled ? activeLevel : inactiveLevel);
 }
