@@ -29,6 +29,7 @@ constexpr gpio_num_t assignedPins[] = {
     RELAY_GPIO, GPS_UART_TX_GPIO, GPS_UART_RX_GPIO,
     HEADLIGHT_SERVO_GPIO
 };
+// Kiểm tra tại thời điểm biên dịch để các thiết bị không dùng trùng chân GPIO.
 constexpr bool pinsAreUnique()
 {
     for (unsigned i = 0; i < sizeof(assignedPins) / sizeof(assignedPins[0]); ++i) {
@@ -40,6 +41,7 @@ constexpr bool pinsAreUnique()
 }
 static_assert(pinsAreUnique(), "I2C pins conflict with another peripheral");
 
+// Chỉ chấp nhận hai cổng I2C đã cấu hình cho bo mạch.
 bool validPort(i2c_port_t port)
 {
     return port == MPU_I2C_PORT || port == AUX_I2C_PORT;
@@ -47,6 +49,7 @@ bool validPort(i2c_port_t port)
 
 } // namespace
 
+// Lấy hoặc tạo mutex dùng chung cho cổng I2C.
 SemaphoreHandle_t getMutex(i2c_port_t port)
 {
     if (!validPort(port)) return nullptr;
@@ -66,6 +69,7 @@ SemaphoreHandle_t getMutex(i2c_port_t port)
     return mutex;
 }
 
+// Khởi tạo bus I2C với cặp chân tương ứng và kiểm tra trạng thái đường truyền.
 esp_err_t initialize(i2c_port_t port)
 {
     if (!validPort(port)) return ESP_ERR_INVALID_ARG;
@@ -109,6 +113,8 @@ esp_err_t initialize(i2c_port_t port)
 }
 
 namespace {
+// Lấy hoặc đăng ký thiết bị theo địa chỉ; tạm từ chối nếu bus đang chờ sau lỗi.
+// Hàm này được gọi khi bên ngoài đã giữ khóa của bus.
 esp_err_t deviceFor(i2c_port_t port, uint8_t address, i2c_master_dev_handle_t *device)
 {
     if (!validPort(port) || address > 0x7f) return ESP_ERR_INVALID_ARG;
@@ -130,6 +136,7 @@ esp_err_t deviceFor(i2c_port_t port, uint8_t address, i2c_master_dev_handle_t *d
     return ESP_OK;
 }
 
+// Ghi nhận kết quả giao dịch, giới hạn log lỗi và đặt thời gian chờ khi bus lỗi.
 esp_err_t finish(i2c_port_t port, uint8_t address, const char *operation,
                  TickType_t startedAt, int sdaBefore, int sclBefore,
                  esp_err_t err)
@@ -176,6 +183,7 @@ esp_err_t finish(i2c_port_t port, uint8_t address, const char *operation,
     return err;
 }
 
+// Đổi tick sang mili giây và giới hạn thời gian chờ trong khoảng 1–1000 ms.
 int timeoutMs(TickType_t ticks)
 {
     // Never pass -1 (wait forever), even if a caller supplies portMAX_DELAY.
@@ -184,6 +192,7 @@ int timeoutMs(TickType_t ticks)
 }
 }
 
+// Gửi dữ liệu đến thiết bị trên bus khi bên gọi đã giữ khóa.
 esp_err_t write(i2c_port_t port, uint8_t address, const uint8_t *data, size_t size, TickType_t timeout)
 {
     if (!data || !size) return ESP_ERR_INVALID_ARG;
@@ -200,6 +209,7 @@ esp_err_t write(i2c_port_t port, uint8_t address, const uint8_t *data, size_t si
     return finish(port, address, "WRITE", startedAt, sdaBefore, sclBefore, transferErr);
 }
 
+// Đọc dữ liệu từ thiết bị trên bus khi bên gọi đã giữ khóa.
 esp_err_t read(i2c_port_t port, uint8_t address, uint8_t *data, size_t size, TickType_t timeout)
 {
     if (!data || !size) return ESP_ERR_INVALID_ARG;
@@ -216,6 +226,7 @@ esp_err_t read(i2c_port_t port, uint8_t address, uint8_t *data, size_t size, Tic
     return finish(port, address, "READ", startedAt, sdaBefore, sclBefore, transferErr);
 }
 
+// Ghi rồi đọc dữ liệu trong cùng giao dịch khi bên gọi đã giữ khóa.
 esp_err_t writeRead(i2c_port_t port, uint8_t address, const uint8_t *tx, size_t txSize,
                     uint8_t *rx, size_t rxSize, TickType_t timeout)
 {

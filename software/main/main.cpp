@@ -725,6 +725,7 @@ void controlTask(void *)
 
     TickType_t relaySince = 0;
 
+    // Chốt lỗi, đưa PWM về 0 và yêu cầu ngắt relay; cần reset để thoát lỗi.
     auto triggerSafetyFault = [&](const char *operation, esp_err_t cause) {
         if (state == ControlState::Fault) {
             return;
@@ -744,6 +745,7 @@ void controlTask(void *)
                  esp_err_to_name(pwmErr), esp_err_to_name(relayErr));
     };
 
+    // Chuyển lỗi từ thao tác điều khiển thành lỗi an toàn đã chốt.
     auto requireOk = [&](esp_err_t result, const char *operation) {
         if (result != ESP_OK) {
             triggerSafetyFault(operation, result);
