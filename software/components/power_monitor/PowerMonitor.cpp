@@ -25,6 +25,7 @@ constexpr uint16_t kContinuousShuntAndBusConfig = 0x3F77;
 constexpr float kCurrentFilterAlpha =
     static_cast<float>(INA219_CURRENT_FILTER_PERCENT) / 100.0F;
 
+// Ghi 16 bit vào thanh ghi INA219 sau khi khóa bus I²C dùng chung.
 esp_err_t writeRegister(uint8_t address, uint16_t value)
 {
     BoardI2c::LockGuard lock(kI2cPort, pdMS_TO_TICKS(100));
@@ -44,6 +45,7 @@ esp_err_t writeRegister(uint8_t address, uint16_t value)
         pdMS_TO_TICKS(100));
 }
 
+// Đọc 16 bit từ thanh ghi INA219; trả lỗi nếu con trỏ rỗng hoặc giao tiếp thất bại.
 esp_err_t readRegister(uint8_t address, uint16_t *value)
 {
     if (value == nullptr) {
@@ -73,6 +75,7 @@ esp_err_t readRegister(uint8_t address, uint16_t *value)
 
 } // namespace
 
+// Khởi tạo bus và cấu hình, hiệu chuẩn, kiểm tra giao tiếp với INA219.
 esp_err_t PowerMonitor::initialize()
 {
     initialized_ = false;
@@ -142,6 +145,7 @@ esp_err_t PowerMonitor::initialize()
     return ESP_OK;
 }
 
+// Đọc các thanh ghi đo, kiểm tra dữ liệu và tính điện áp, dòng, công suất.
 esp_err_t PowerMonitor::read(PowerReading *reading)
 {
     if (reading == nullptr) {

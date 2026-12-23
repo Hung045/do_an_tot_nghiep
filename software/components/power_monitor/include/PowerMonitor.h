@@ -14,7 +14,9 @@ struct PowerReading {
 
 class PowerMonitor {
 public:
+    // Khởi tạo I²C, kiểm tra và hiệu chuẩn INA219; trả mã lỗi nếu cấu hình hoặc giao tiếp lỗi.
     esp_err_t initialize();
+    // Đọc điện áp, dòng và công suất; khi lỗi, các giá trị đầu ra được đặt thành NaN.
     esp_err_t read(PowerReading *reading);
 
 private:

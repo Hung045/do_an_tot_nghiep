@@ -31,21 +31,32 @@ struct BatteryEstimate {
 
 class BatteryEstimator {
 public:
+    // Kiểm tra cấu hình, chọn dung lượng dùng để tính và khởi tạo SOC/SOH nếu đủ dữ liệu.
     explicit BatteryEstimator(BatteryConfig config);
 
-    // Call on every scheduled observation, including failed reads. Positive
-    // corrected current means discharge. A lost observation ends continuous
-    // counting until setSoc confirms a new reference; later samples use voltage.
+    // Cập nhật ước lượng pin theo điện áp, dòng thô và thời điểm đo (ms).
+    // Cần gọi cả khi đọc lỗi; dòng sau hiệu chỉnh dương biểu thị pin đang xả.
+    // Khi mất mẫu, phép đếm dòng bị ngắt đến khi setSoc đặt lại mốc; các mẫu
+    // hợp lệ sau đó có thể ước lượng SOC từ điện áp nếu cấu hình phù hợp.
     BatteryEstimate update(float voltage, float rawCurrentMa, bool sampleValid,
                            uint32_t nowMs);
+    // Đặt mốc SOC 0–100% và khôi phục phép đếm nếu cấu hình hợp lệ, không đang thử pin.
     bool setSoc(float percent);
+    // Lưu dung lượng đo được (mAh), cập nhật SOH so với dung lượng thiết kế.
     bool setMeasuredCapacity(float mah);
-    bool beginCapacityTest(); // Operator confirms a fully charged pack.
-    bool finishCapacityTest(); // Operator confirms the usable empty endpoint.
+    // Bắt đầu đo dung lượng sau khi người vận hành xác nhận pin đã sạc đầy.
+    bool beginCapacityTest();
+    // Kết thúc đo sau khi xác nhận pin hết mức sử dụng; cần ít nhất 60 giây dữ liệu hợp lệ.
+    bool finishCapacityTest();
+    // Hủy phép thử và xóa trạng thái báo lỗi của phép thử.
     void cancelCapacityTest();
+    // Cho biết phép thử dung lượng có đang chạy hay không.
     bool capacityTestActive() const { return testing_; }
+    // Cho biết phép thử có bị hủy do mẫu lỗi, mất liên tục hoặc dòng sạc vượt 20 mA.
     bool capacityTestFailed() const { return testFailed_; }
+    // Trả về dung lượng đã xả tích lũy (mAh), kể từ lần bắt đầu thử gần nhất nếu có.
     float testDischargedMah() const { return static_cast<float>(dischargedMah_); }
+    // Trả về dung lượng đo được đang lưu trong cấu hình (mAh).
     float measuredCapacityMah() const { return config_.measuredCapacityMah; }
 
 private:

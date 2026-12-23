@@ -108,18 +108,22 @@
 
 namespace BoardI2c {
 
-// Initialize before using a bus. Failed initialization can be retried.
+// Khởi tạo bus I2C theo cổng; có thể thử lại nếu lần khởi tạo trước thất bại.
 esp_err_t initialize(i2c_port_t port);
-// Caller must hold this bus's LockGuard. Timeouts are FreeRTOS ticks.
+// Ghi dữ liệu tới địa chỉ thiết bị; bên gọi phải giữ LockGuard của bus.
+// Thời gian chờ tính bằng tick của FreeRTOS.
 esp_err_t write(i2c_port_t port, uint8_t address, const uint8_t *data, size_t size, TickType_t timeout);
+// Đọc dữ liệu từ thiết bị; bên gọi phải giữ LockGuard của bus.
 esp_err_t read(i2c_port_t port, uint8_t address, uint8_t *data, size_t size, TickType_t timeout);
+// Ghi rồi đọc trong cùng giao dịch I2C; bên gọi phải giữ LockGuard của bus.
 esp_err_t writeRead(i2c_port_t port, uint8_t address, const uint8_t *tx, size_t txSize,
                     uint8_t *rx, size_t rxSize, TickType_t timeout);
-// Returns only the port's mutex; does not initialize or lock the bus.
+// Lấy hoặc tạo mutex của cổng; không khởi tạo bus và không tự khóa mutex.
 SemaphoreHandle_t getMutex(i2c_port_t port);
 
 class LockGuard {
 public:
+    // Lấy khóa bus và chờ tối đa timeoutTicks; kiểm tra kết quả bằng isLocked().
     explicit LockGuard(i2c_port_t port, TickType_t timeoutTicks = pdMS_TO_TICKS(200))
         : mutex_(getMutex(port)), locked_(false)
     {
@@ -128,6 +132,7 @@ public:
         }
     }
 
+    // Tự trả khóa khi đối tượng hết phạm vi nếu trước đó đã lấy khóa thành công.
     ~LockGuard()
     {
         if (locked_ && mutex_ != nullptr) {
@@ -138,6 +143,7 @@ public:
     LockGuard(const LockGuard &) = delete;
     LockGuard &operator=(const LockGuard &) = delete;
 
+    // Cho biết đối tượng đã lấy được khóa bus hay chưa.
     bool isLocked() const { return locked_; }
 
 private:
