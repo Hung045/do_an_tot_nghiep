@@ -2,11 +2,12 @@
 
 #include <cstdint>
 
+// Phân biệt các tình trạng nhận dữ liệu và định vị GPS.
 enum class GpsStatus : uint8_t {
     InitError, NoData, InvalidNmea, NoNavigation, NoFix, FixOk, Stale, UartError
 };
 
-// Live diagnostics only: kept separate from the EEPROM record format.
+// Bộ đếm, tuổi dữ liệu và trạng thái GPS dùng để chẩn đoán trực tiếp.
 struct GpsDiagnostics {
     GpsStatus status = GpsStatus::InitError;
     uint32_t receivedBytes = 0;
@@ -16,6 +17,7 @@ struct GpsDiagnostics {
     int32_t nmeaAgeMs = -1;
 };
 
+// Trả nhãn trạng thái GPS dùng trong Monitor và MQTT.
 inline const char *gpsStatusName(GpsStatus status)
 {
     switch (status) {
