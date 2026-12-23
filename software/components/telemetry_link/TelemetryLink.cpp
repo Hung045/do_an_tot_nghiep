@@ -20,10 +20,11 @@ constexpr char kTelemetryTopic[] = "vehicle/telemetry";
 constexpr char kMotorTopic[] = "vehicle/motor";
 constexpr char kEventTopic[] = "vehicle/event";
 
-void formatCoordinate(double coordinate, bool valid, char *output, size_t outputSize)
+// Ghi số JSON theo độ chính xác yêu cầu hoặc null khi dữ liệu thiếu.
+void formatJsonNumber(char *output, size_t outputSize, double value, int decimals, bool valid)
 {
     if (valid) {
-        std::snprintf(output, outputSize, "%.7f", coordinate);
+        std::snprintf(output, outputSize, "%.*f", decimals, value);
     } else {
         std::snprintf(output, outputSize, "null");
     }
@@ -31,6 +32,7 @@ void formatCoordinate(double coordinate, bool valid, char *output, size_t output
 
 } // namespace
 
+// Kiểm tra cấu hình, đăng ký callback và khởi động Wi-Fi bất đồng bộ.
 esp_err_t TelemetryLink::initialize(const char *brokerUri)
 {
     if (brokerUri == nullptr ||
@@ -118,6 +120,7 @@ esp_err_t TelemetryLink::initialize(const char *brokerUri)
     return ESP_OK;
 }
 
+// Đóng gói trạng thái động cơ và gửi trực tiếp qua MQTT QoS 0.
 esp_err_t TelemetryLink::publishMotorTelemetry(
     uint32_t uptimeMs, const char *phase, int raw, uint32_t throttlePercent,
     float filteredPercent, uint32_t dutyPermille, bool relayOn, const char *faultReason)
@@ -150,6 +153,7 @@ esp_err_t TelemetryLink::publishMotorTelemetry(
                ? ESP_FAIL : ESP_OK;
 }
 
+// Ghép dữ liệu cảm biến, đèn và pin thành bản tin MQTT QoS 0.
 esp_err_t TelemetryLink::publishTelemetry(const TelemetryRecord &record,
                                            bool mpuAvailable,
                                            bool gpsAvailable,
@@ -186,25 +190,14 @@ esp_err_t TelemetryLink::publishTelemetry(const TelemetryRecord &record,
     char voltage[24] = {};
     char current[24] = {};
     const bool gpsFixValid = gpsAvailable && record.gps.valid;
-    formatCoordinate(record.gps.latitudeDegrees, gpsFixValid,
-                     latitude, sizeof(latitude));
-    formatCoordinate(record.gps.longitudeDegrees, gpsFixValid,
-                     longitude, sizeof(longitude));
     const bool mpuReadingValid = mpuAvailable && mpuValid && std::isfinite(record.tiltDegrees);
-    if (mpuReadingValid) {
-        std::snprintf(tilt, sizeof(tilt), "%.0f", static_cast<double>(record.tiltDegrees));
-    } else {
-        std::snprintf(tilt, sizeof(tilt), "null");
-    }
     const bool powerReadingValid = powerAvailable && powerValid &&
         std::isfinite(record.busVoltageVolts) && std::isfinite(record.currentMilliamps);
-    if (powerReadingValid) {
-        std::snprintf(voltage, sizeof(voltage), "%.3f", static_cast<double>(record.busVoltageVolts));
-        std::snprintf(current, sizeof(current), "%.1f", static_cast<double>(record.currentMilliamps));
-    } else {
-        std::snprintf(voltage, sizeof(voltage), "null");
-        std::snprintf(current, sizeof(current), "null");
-    }
+    formatJsonNumber(latitude, sizeof(latitude), record.gps.latitudeDegrees, 7, gpsFixValid);
+    formatJsonNumber(longitude, sizeof(longitude), record.gps.longitudeDegrees, 7, gpsFixValid);
+    formatJsonNumber(tilt, sizeof(tilt), record.tiltDegrees, 0, mpuReadingValid);
+    formatJsonNumber(voltage, sizeof(voltage), record.busVoltageVolts, 3, powerReadingValid);
+    formatJsonNumber(current, sizeof(current), record.currentMilliamps, 1, powerReadingValid);
     char batteryPayload[256] = {};
     const int batteryLength = formatBatteryTelemetry(
         batteryPayload, sizeof(batteryPayload), battery, powerReadingValid);
@@ -238,7 +231,7 @@ esp_err_t TelemetryLink::publishTelemetry(const TelemetryRecord &record,
         latitude,
         longitude,
         static_cast<double>(record.gps.speedMetersPerSecond),
-        static_cast<unsigned long>(record.gps.satellitesInView),
+        static_cast<unsigned long>(record.gps.satellitesUsed),
         gpsStatusName(gpsDiagnostics.status),
         static_cast<unsigned long>(gpsDiagnostics.receivedBytes),
         static_cast<unsigned long>(gpsDiagnostics.validSentences),
@@ -262,18 +255,19 @@ esp_err_t TelemetryLink::publishTelemetry(const TelemetryRecord &record,
     return ESP_OK;
 }
 
+// Xếp cảnh báo ngã vào hàng đợi QoS 1 để gửi khi có kết nối.
 esp_err_t TelemetryLink::publishCrashEvent(const GpsFix &fix)
 {
     const esp_mqtt_client_handle_t client = mqttClient_.load();
-    if (client == nullptr || !mqttStarted_.load()) {
+    if (client == nullptr) {
         return ESP_ERR_INVALID_STATE;
     }
 
     char payload[192] = {};
     char latitude[24] = {};
     char longitude[24] = {};
-    formatCoordinate(fix.latitudeDegrees, fix.valid, latitude, sizeof(latitude));
-    formatCoordinate(fix.longitudeDegrees, fix.valid, longitude, sizeof(longitude));
+    formatJsonNumber(latitude, sizeof(latitude), fix.latitudeDegrees, 7, fix.valid);
+    formatJsonNumber(longitude, sizeof(longitude), fix.longitudeDegrees, 7, fix.valid);
     const int payloadLength = std::snprintf(
         payload,
         sizeof(payload),
@@ -291,6 +285,7 @@ esp_err_t TelemetryLink::publishCrashEvent(const GpsFix &fix)
     return messageId < 0 ? ESP_FAIL : ESP_OK;
 }
 
+// Kết nối lại khi Wi-Fi mất mạng, rồi khởi động NTP và MQTT khi có IP.
 void TelemetryLink::wifiEventHandler(
     void *argument,
     esp_event_base_t eventBase,
@@ -298,21 +293,21 @@ void TelemetryLink::wifiEventHandler(
     void *eventData)
 {
     auto *self = static_cast<TelemetryLink *>(argument);
-    if (eventBase == WIFI_EVENT && eventId == WIFI_EVENT_STA_START) {
-        const esp_err_t err = esp_wifi_connect();
-        if (err != ESP_OK) {
-            ESP_LOGE(TAG, "Wi-Fi connect request failed: %s", esp_err_to_name(err));
+    if (eventBase == WIFI_EVENT) {
+        const bool reconnecting = eventId == WIFI_EVENT_STA_DISCONNECTED;
+        if (reconnecting) {
+            self->mqttConnected_.store(false);
+            const auto *event = static_cast<const wifi_event_sta_disconnected_t *>(eventData);
+            ESP_LOGW(TAG, "Wi-Fi disconnected, reason=%u; reconnecting",
+                     event == nullptr ? 0U : static_cast<unsigned>(event->reason));
+        } else if (eventId != WIFI_EVENT_STA_START) {
+            return;
         }
-        return;
-    }
-    if (eventBase == WIFI_EVENT && eventId == WIFI_EVENT_STA_DISCONNECTED) {
-        self->mqttConnected_.store(false);
-        const auto *event = static_cast<const wifi_event_sta_disconnected_t *>(eventData);
-        ESP_LOGW(TAG, "Wi-Fi disconnected, reason=%u; reconnecting",
-                 event == nullptr ? 0U : static_cast<unsigned>(event->reason));
+
         const esp_err_t err = esp_wifi_connect();
         if (err != ESP_OK) {
-            ESP_LOGE(TAG, "Wi-Fi reconnect request failed: %s", esp_err_to_name(err));
+            ESP_LOGE(TAG, "Wi-Fi %s request failed: %s",
+                     reconnecting ? "reconnect" : "connect", esp_err_to_name(err));
         }
         return;
     }
@@ -332,9 +327,10 @@ void TelemetryLink::wifiEventHandler(
     }
 }
 
+// Khởi động MQTT client một lần và chỉ lưu handle khi thành công.
 esp_err_t TelemetryLink::startMqttClient()
 {
-    if (mqttStarted_.load()) {
+    if (mqttClient_.load() != nullptr) {
         return ESP_OK;
     }
 
@@ -355,30 +351,26 @@ esp_err_t TelemetryLink::startMqttClient()
         MQTT_EVENT_ANY,
         &TelemetryLink::mqttEventHandler,
         this);
-    if (err != ESP_OK) {
-        esp_mqtt_client_destroy(client);
-        return err;
+    if (err == ESP_OK) {
+        err = esp_mqtt_client_start(client);
     }
-    err = esp_mqtt_client_start(client);
     if (err != ESP_OK) {
         esp_mqtt_client_destroy(client);
         return err;
     }
 
     mqttClient_.store(client);
-    mqttStarted_.store(true);
     return ESP_OK;
 }
 
+// Ghi nhận kết nối, mất kết nối và lỗi truyền MQTT.
 void TelemetryLink::mqttEventHandler(
     void *argument,
-    esp_event_base_t eventBase,
+    esp_event_base_t,
     int32_t eventId,
-    void *eventData)
+    void *)
 {
     auto *self = static_cast<TelemetryLink *>(argument);
-    (void)eventBase;
-    (void)eventData;
     if (eventId == MQTT_EVENT_CONNECTED) {
         self->mqttConnected_.store(true);
         ESP_LOGI(TAG, "Connected to MQTT broker");

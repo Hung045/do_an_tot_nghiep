@@ -542,7 +542,7 @@ void telemetryTask(void *)
         if(havePosition) {
             journal.flags|=J_POSITION; journal.latitude=lastPosition.latitudeDegrees; journal.longitude=lastPosition.longitudeDegrees;
             journal.gpsAgeMs=observedMs-lastPositionAt;
-            journal.satellites=static_cast<uint8_t>(std::min<uint32_t>(lastPosition.satellitesInView,255U));
+            journal.satellites=static_cast<uint8_t>(std::min<uint32_t>(lastPosition.satellitesUsed,255U));
             if(gpsFix.valid && journal.gpsAgeMs<5000) {journal.flags|=J_GPS; journal.speedMps=gpsFix.speedMetersPerSecond;}
         }
         const bool journalLightFresh=lightQueue && (xTaskGetTickCount()-light.sampledAt)<=pdMS_TO_TICKS(500);
@@ -658,12 +658,12 @@ void telemetryTask(void *)
                  static_cast<long>(gpsDiagnostics.nmeaAgeMs));
         if (record.gps.valid) {
             MONITOR_LOGI("GPS     FIX | sat=%lu | lat=%.6f | lon=%.6f",
-                     static_cast<unsigned long>(record.gps.satellitesInView),
+                     static_cast<unsigned long>(record.gps.satellitesUsed),
                      record.gps.latitudeDegrees,
                      record.gps.longitudeDegrees);
         } else {
             MONITOR_LOGI("GPS     %s | sat=%lu", gpsStatusName(gpsDiagnostics.status),
-                     static_cast<unsigned long>(record.gps.satellitesInView));
+                     static_cast<unsigned long>(record.gps.satellitesUsed));
         }
         if (record.gps.valid && std::isfinite(record.gps.speedMetersPerSecond)) {
             MONITOR_LOGI("SPEED   %.1f km/h | GPS", static_cast<double>(record.gps.speedMetersPerSecond * 3.6F));
