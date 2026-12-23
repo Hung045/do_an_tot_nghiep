@@ -211,12 +211,12 @@ esp_err_t GpsTracker::readFix(GpsFix *fix)
 
     const TickType_t now = xTaskGetTickCount();
     if (!receivedGga_ || static_cast<TickType_t>(now - lastGgaAt_) >= kFixMaximumAge)
-        latestFix_.satellitesInView = 0;
+        latestFix_.satellitesUsed = 0;
     if (static_cast<TickType_t>(now - lastSpeedAt_) >= kFixMaximumAge)
         latestFix_.speedMetersPerSecond = 0;
     if (!latestFix_.valid || static_cast<TickType_t>(now - lastFixAt_) >= kFixMaximumAge) {
         latestFix_.valid = false;
-        fix->satellitesInView = latestFix_.satellitesInView;
+        fix->satellitesUsed = latestFix_.satellitesUsed;
         return ESP_ERR_NOT_FOUND;
     }
 
@@ -292,7 +292,7 @@ void GpsTracker::parseLine()
 
         receivedNavigation_ = receivedGga_ = true;
         lastNavigationAt_ = lastGgaAt_ = xTaskGetTickCount();
-        latestFix_.satellitesInView = static_cast<uint32_t>(satellites);
+        latestFix_.satellitesUsed = static_cast<uint32_t>(satellites);
         if (quality == 0) {
             latestFix_.valid = false;
             latestFix_.speedMetersPerSecond = 0;
