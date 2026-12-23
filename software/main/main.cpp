@@ -752,6 +752,7 @@ void controlTask(void *)
         }
     };
 
+    
     requireOk(motor.initialize(), "motor init");
     requireOk(motor.setMotorDutyPercent(0), "initial PWM zero");
     requireOk(motor.setMotorPowerEnabled(false), "initial relay OFF");
