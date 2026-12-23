@@ -2,7 +2,7 @@
 #include <cstdint>
 #include <cstring>
 
-// Strict RMC hhmmss[.fraction], ddmmyy; UTC, supported years 2024..2099.
+// Đổi giờ và ngày trong câu RMC thành số giây Unix theo UTC cho các năm 2024–2099.
 inline uint32_t parseGpsUtc(const char *clock, const char *date) {
     if (!clock || !date || std::strlen(clock)<6 || std::strlen(date)!=6) return 0;
     for (int i=0;i<6;++i)

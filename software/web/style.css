@@ -143,16 +143,15 @@ button, meter { font: inherit; }
 
 .metrics-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 13px;
 }
-.metrics-grid-simple { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .metric-card, .panel {
   border: 1px solid var(--border);
   border-radius: 14px;
   background: linear-gradient(145deg, rgb(21 34 54 / 82%), rgb(17 27 43 / 96%));
 }
-.metric-card { min-height: 157px; padding: 17px 18px 14px; }
+.metric-card { min-width: 0; min-height: 157px; padding: 17px 18px 14px; }
 .metric-primary { border-color: rgb(66 214 189 / 30%); }
 .metric-heading { justify-content: space-between; gap: 8px; }
 .metric-heading h2 { margin: 0; color: #b3c0d0; font-size: .82rem; font-weight: 600; }
@@ -172,7 +171,7 @@ button, meter { font: inherit; }
 }
 .gps-satellites-reading #gps-summary { font-size: .78rem; }
 .metric-primary .metric-value { color: var(--teal); }
-.phase-value { font-size: 1.55rem; }
+.phase-value { font-size: clamp(1.05rem, 2vw, 1.45rem); overflow-wrap: anywhere; }
 .metric-footnote { display: block; margin-top: 8px; color: var(--muted); font-size: .68rem; }
 meter { display: block; width: 100%; height: 5px; margin-top: 11px; }
 meter[hidden] { display: none; }
@@ -206,19 +205,17 @@ meter::-moz-meter-bar { border-radius: 8px; background: var(--teal); }
 #map-follow { border: 1px solid var(--border); border-radius: 8px; padding: 9px 12px; background: var(--surface-raised); color: var(--muted); cursor: pointer; font-size: .75rem; }
 #map-follow[aria-pressed="true"] { color: var(--teal); border-color: rgb(66 214 189 / 40%); }
 button:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px solid var(--teal); outline-offset: 4px; }
-.metric-card { min-width: 0; }
-.phase-value { font-size: clamp(1.05rem, 2vw, 1.45rem); overflow-wrap: anywhere; }
 body[data-phase="FAULT_LOCKED"] #phase { color: #ff939d; }
 body[data-phase="RUNNING"] #phase { color: var(--teal); }
 .event-summary.has-event { border-color: #f17682; }
 .event-summary.has-event #event-status { color: #ff939d; }
 .stale .metric-card:nth-child(-n+2) .metric-value,
 .sensors-stale .metric-card:nth-child(n+3) .metric-value { opacity: .5; }
-.gps-map { isolation: isolate; }
 .map-status { margin: 9px 0 13px; color: var(--muted); font-size: .75rem; }
 .map-external-link { color: var(--teal); font-size: .74rem; text-decoration: none; }
 .map-external-link:hover { text-decoration: underline; }
 .gps-map {
+  isolation: isolate;
   width: 100%;
   height: 390px;
   overflow: hidden;
@@ -267,9 +264,9 @@ body[data-phase="RUNNING"] #phase { color: var(--teal); }
   border-top: 1px solid var(--border);
 }
 .technical-chart { min-width: 0; padding-top: 14px; }
-.nested-payload { margin-top: 18px; padding-top: 15px; border-top: 1px solid var(--border); }
+.nested-payload { min-width: 0; margin-top: 18px; padding-top: 15px; border-top: 1px solid var(--border); }
+.nested-payload > summary > strong { font-size: 1rem; font-weight: 650; }
 
-.payload-panel { min-width: 0; }
 .device-list { margin: 14px 0 0; }
 .device-list div {
   display: flex;
@@ -287,19 +284,7 @@ body[data-phase="RUNNING"] #phase { color: var(--teal); }
   font-size: .72rem;
   text-align: right;
 }
-.payload-panel summary {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  cursor: pointer;
-  list-style: none;
-}
-.payload-panel summary::-webkit-details-marker { display: none; }
-.payload-panel summary .eyebrow { display: block; margin-bottom: 5px; font-size: .58rem; }
-.payload-panel summary strong { font-size: 1rem; font-weight: 650; }
 .details-chevron { color: var(--muted); transition: transform .18s ease; }
-.payload-panel[open] .details-chevron { transform: rotate(180deg); }
 pre {
   overflow: auto;
   max-height: 240px;

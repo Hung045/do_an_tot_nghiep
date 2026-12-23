@@ -3,18 +3,22 @@
 #include <cstdint>
 #include "esp_err.h"
 
-// Owned by the control task. No feedback sensor: angle is a command, not measured.
+// Tính góc lệnh bù nghiêng cho servo
 class AdaptiveServo {
 public:
     esp_err_t initialize();
+    // Cập nhật góc bù 
     esp_err_t update(float rollDegrees, bool imuValid, bool fault, uint32_t elapsedMs);
+    // Cho biết kênh PWM của servo đã sẵn sàng.
     bool isReady() const { return ready_; }
+    // Trả góc gần nhất đã gửi qua PWM
     float angleDegrees() const { return angle_; }
+    // Trả góc mục tiêu
     float targetDegrees() const { return target_; }
+    // Cho biết servo đang bù theo dữ liệu roll hợp lệ
     bool tracking() const { return tracking_; }
 
 private:
-    esp_err_t writeAngle(float degrees);
     bool ready_ = false;
     bool tracking_ = false;
     bool centered_ = true;

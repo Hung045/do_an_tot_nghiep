@@ -1,18 +1,18 @@
 menu "Vehicle telemetry"
 
-config DEMO_WIFI_SSID
+config VEHICLE_WIFI_SSID
     string "Wi-Fi SSID"
     default ""
     help
         SSID of the Wi-Fi network used to publish telemetry.
 
-config DEMO_WIFI_PASSWORD
+config VEHICLE_WIFI_PASSWORD
     string "Wi-Fi password"
     default ""
     help
         Password for the Wi-Fi network. Keep the generated sdkconfig private.
 
-config DEMO_MQTT_BROKER_URI
+config VEHICLE_MQTT_BROKER_URI
     string "MQTT broker URI"
     default ""
     help
