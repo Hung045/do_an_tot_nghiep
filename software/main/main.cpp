@@ -29,7 +29,7 @@
 #include "nvs.h"
 #include "nvs_flash.h"
 
-// Compact periodic Monitor output; retain severity and monotonic timestamp.
+// In log Monitor gọn, kèm mức log và thời gian kể từ lúc chạy.
 #define MONITOR_LOGI(format, ...) \
     esp_log_write(ESP_LOG_INFO, TAG, "I (%lu) " format "\n", \
                   static_cast<unsigned long>(esp_log_timestamp()), ##__VA_ARGS__)
@@ -55,9 +55,12 @@ constexpr uint32_t kMonitorPeriodMs = 1000;
 constexpr uint32_t kZeroThrottle = 2;
 constexpr uint32_t kStartThrottle = 5;
 constexpr bool kInvertThrottleDirection = true;
+constexpr uint32_t kJournalDump = 1U;
+constexpr uint32_t kJournalArm = 2U;
 
 enum class ControlState { Locked, Ready, RelaySettling, Running, SensorWait, Fault };
 
+// Trạng thái điều khiển tại thời điểm lấy mẫu.
 struct TelemetrySnapshot {
     uint32_t uptimeMilliseconds;
     float tiltDegrees;
@@ -78,6 +81,7 @@ struct TelemetrySnapshot {
     const char *faultReason;
 };
 
+// Dữ liệu motor, cảm biến và pin gửi cùng một lượt MQTT.
 struct NetworkSnapshot {
     TelemetrySnapshot motor;
     TelemetryRecord record;
@@ -88,14 +92,16 @@ struct NetworkSnapshot {
     BatteryTelemetry battery;
 };
 
+// Số đo ánh sáng, lệnh đèn và thời điểm cập nhật.
 struct LightSnapshot {
-    float ambientLux;
+    float ambientLux = -1.0F;
     uint32_t duty;
     bool outputValid;
     bool faultBlink;
     TickType_t sampledAt;
 };
 
+// Số đo INA219, ước tính pin và kết quả ghi EEPROM mới nhất.
 struct StorageSnapshot {
     PowerReading power;
     BatteryEstimate battery;
@@ -104,7 +110,7 @@ struct StorageSnapshot {
     TickType_t sampledAt;
 };
 
-// Khai báo toàn bộ các Module của cả nhóm
+// Các module phần cứng, lưu trữ và truyền dữ liệu.
 CrashDetector crashDetector;
 FlightRecorder dataLogger;
 GpsTracker gpsTracker;
@@ -122,16 +128,18 @@ QueueHandle_t storageQueue = nullptr;
 QueueHandle_t storageStatusQueue = nullptr;
 QueueHandle_t journalEventQueue = nullptr;
 std::atomic<uint32_t> journalCommands{0};
-QueueHandle_t batteryCommands = nullptr;
+QueueHandle_t batteryCommandQueue = nullptr;
 enum BatteryCommand : uint8_t { BatteryStatus, BatteryFull, BatteryTestFull,
     BatteryTestEmpty, BatteryCancel, BatteryResume };
 std::atomic<uint32_t> journalDropped{0};
 std::atomic<bool> safetyFault{false};
-bool crashDetectorReadyForTelemetry = false;
-bool powerMonitorReadyForTelemetry = false;
-bool gpsTrackerReadyForTelemetry = false;
-bool dataLoggerReadyForTelemetry = false;
+// Gán kết quả khởi tạo trước khi tạo các tác vụ sử dụng chúng.
+bool mpuReady = false;
+bool powerReady = false;
+bool gpsReady = false;
+bool loggerReady = false;
 
+// Đổi trạng thái điều khiển thành tên dùng trong Monitor và MQTT.
 const char *phaseName(ControlState state)
 {
     switch (state) {
@@ -145,8 +153,7 @@ const char *phaseName(ControlState state)
     return "FAULT_LOCKED";
 }
 
-// Only this task calls the network APIs: a socket timeout cannot hold up
-// logging, EEPROM, GPS or headlight updates. Queues contain value copies.
+// Gửi dữ liệu và sự kiện qua MQTT từ tác vụ riêng.
 void networkTask(void *)
 {
     const esp_err_t err = telemetry.initialize(CONFIG_VEHICLE_MQTT_BROKER_URI);
@@ -157,8 +164,7 @@ void networkTask(void *)
         NetworkSnapshot frame = {};
         const bool received = xQueueReceive(networkQueue, &frame, pdMS_TO_TICKS(100)) == pdPASS;
 
-        // A crash has its own queue, so overwriting live samples cannot lose it.
-        // Remove it only after MQTT accepts it into its bounded QoS 1 outbox.
+        // Chỉ lấy sự kiện ngã ra khi MQTT đã nhận vào hàng đợi QoS 1.
         GpsFix eventFix = {};
         if (xQueuePeek(crashQueue, &eventFix, 0) == pdPASS &&
             telemetry.publishCrashEvent(eventFix) == ESP_OK) {
@@ -166,9 +172,8 @@ void networkTask(void *)
         }
         if (!received) continue;
 
-        // Event enqueueing can also wait on the MQTT mutex. Refresh afterwards.
-        NetworkSnapshot newer = {};
-        if (xQueueReceive(networkQueue, &newer, 0) == pdPASS) frame = newer;
+        // Lấy mẫu mới nhất sau khi xử lý hàng đợi sự kiện.
+        xQueueReceive(networkQueue, &frame, 0);
         const auto sampleAgeMs = [&]() -> uint32_t {
             return static_cast<uint32_t>(xTaskGetTickCount() * portTICK_PERIOD_MS) -
                    frame.record.uptimeMilliseconds;
@@ -182,12 +187,11 @@ void networkTask(void *)
             snapshot.throttlePercent, snapshot.filteredThrottlePercent,
             snapshot.dutyPermille, snapshot.relayOn, snapshot.faultReason);
         esp_err_t systemErr = ESP_ERR_INVALID_STATE;
-        // Do not send the second half of an old frame after a blocked write.
+        // Kiểm tra lại tuổi mẫu sau lần gửi dữ liệu motor.
         if (sampleAgeMs() <= 1500U) {
             systemErr = telemetry.publishTelemetry(
-                frame.record, crashDetectorReadyForTelemetry, gpsTrackerReadyForTelemetry,
-                powerMonitorReadyForTelemetry, frame.powerValid,
-                dataLoggerReadyForTelemetry, frame.gpsDiagnostics,
+                frame.record, mpuReady, gpsReady, powerReady, frame.powerValid,
+                loggerReady, frame.gpsDiagnostics,
                 snapshot.rollValid, frame.eepromWriteOk, frame.lighting, frame.battery);
         }
         const uint32_t elapsedMs = (xTaskGetTickCount() - started) * portTICK_PERIOD_MS;
@@ -201,12 +205,12 @@ void networkTask(void *)
     }
 }
 
+// Đọc độ rọi, cập nhật PWM đèn và chuyển kết quả sang tác vụ giám sát.
 void headlightTask(void *)
 {
     esp_err_t previousError = ESP_OK;
     for (;;) {
         LightSnapshot reading = {};
-        reading.ambientLux = -1.0F;
         reading.faultBlink = safetyFault.load();
         const esp_err_t lightErr = headlight.updateAutoHeadlight(
             reading.faultBlink, reading.ambientLux, reading.duty);
@@ -217,92 +221,126 @@ void headlightTask(void *)
         }
         previousError = lightErr;
         xQueueOverwrite(lightQueue, &reading);
-        // Always yield even when the shared I2C bus is slow.
         vTaskDelay(pdMS_TO_TICKS(100));
     }
 }
 
-uint8_t journalFault(const TelemetrySnapshot &s)
+// Mã hóa nguyên nhân sự cố theo định dạng nhật ký EEPROM.
+uint8_t journalFault(const TelemetrySnapshot &snapshot)
 {
-    if (s.crashEvent) return 5;
-    if (s.state == ControlState::SensorWait) return 2;
-    if (!s.faultReason || !*s.faultReason) return 0;
-    if (std::strstr(s.faultReason, "unavailable")) return 1;
-    if (std::strstr(s.faultReason, "MPU6050")) return 2;
-    if (std::strstr(s.faultReason, "ADC")) return 3;
-    if (std::strstr(s.faultReason, "allocation")) return 6;
+    if (snapshot.crashEvent) return 5;
+    if (snapshot.state == ControlState::SensorWait) return 2;
+    const char *reason = snapshot.faultReason;
+    if (!reason || !*reason) return 0;
+    if (std::strstr(reason, "unavailable")) return 1;
+    if (std::strstr(reason, "MPU6050")) return 2;
+    if (std::strstr(reason, "ADC")) return 3;
+    if (std::strstr(reason, "allocation")) return 6;
     return 4;
 }
 
-JournalRecord journalControl(const TelemetrySnapshot &s, JournalRecord r)
+// Ghép trạng thái điều khiển với dữ liệu cảm biến đã ghi nhận trước đó.
+JournalRecord journalControl(const TelemetrySnapshot &snapshot, JournalRecord record)
 {
-    const uint32_t delta = s.uptimeMilliseconds - r.uptimeMs;
-    // Context is an earlier telemetry snapshot; never label future context as past.
+    const uint32_t delta = snapshot.uptimeMilliseconds - record.uptimeMs;
+    // Loại bỏ dữ liệu cảm biến có thời điểm sau sự kiện điều khiển.
     if (delta < 0x80000000U) {
-        if ((r.flags & J_POSITION) && r.gpsAgeMs != UINT32_MAX)
-            r.gpsAgeMs = static_cast<uint32_t>(std::min<uint64_t>(uint64_t(r.gpsAgeMs)+delta, UINT32_MAX-1ULL));
-        if (r.sourceAgeMs != UINT16_MAX)
-            r.sourceAgeMs = static_cast<uint16_t>(std::min<uint32_t>(uint32_t(r.sourceAgeMs)+delta, UINT16_MAX-1U));
+        if ((record.flags & J_POSITION) && record.gpsAgeMs != UINT32_MAX) {
+            const uint64_t age = static_cast<uint64_t>(record.gpsAgeMs) + delta;
+            record.gpsAgeMs = static_cast<uint32_t>(std::min<uint64_t>(age, UINT32_MAX - 1ULL));
+        }
+        if (record.sourceAgeMs != UINT16_MAX) {
+            const uint32_t age = record.sourceAgeMs + delta;
+            record.sourceAgeMs = static_cast<uint16_t>(std::min<uint32_t>(age, UINT16_MAX - 1U));
+        }
     } else {
-        r.flags &= ~(J_POSITION | J_GPS | J_POWER | J_LIGHT);
-        r.gpsAgeMs=UINT32_MAX; r.sourceAgeMs=UINT16_MAX;
+        record.flags &= ~(J_POSITION | J_GPS | J_POWER | J_LIGHT);
+        record.gpsAgeMs = UINT32_MAX;
+        record.sourceAgeMs = UINT16_MAX;
     }
-    if (r.gpsAgeMs >= 5000) {r.flags &= ~J_GPS; r.speedMps=NAN;}
-    if (r.sourceAgeMs > 2500) {r.flags &= ~J_POWER; r.voltage=r.currentMa=NAN;}
-    r.uptimeMs=s.uptimeMilliseconds;
-    r.utcSeconds=VehicleClock::now();
-    r.flags &= ~(J_MPU|J_RELAY|J_CRASH|J_SERVO|J_TRACKING);
-    if(s.tiltValid) r.flags|=J_MPU;
-    if(s.relayOn) r.flags|=J_RELAY;
-    if(s.crashEvent) r.flags|=J_CRASH;
-    if(s.servoReady) r.flags|=J_SERVO;
-    if(s.servoTracking) r.flags|=J_TRACKING;
-    r.tilt=s.tiltValid ? s.tiltDegrees : NAN;
-    r.roll=s.tiltValid ? s.rollDegrees : NAN;
-    r.servo=s.servoReady ? s.servoDegrees : NAN;
-    r.throttle=static_cast<uint8_t>(std::min<uint32_t>(s.throttlePercent,100U));
-    r.pwmPermille=static_cast<uint16_t>(s.dutyPermille);
-    r.state=static_cast<uint8_t>(s.state); r.fault=journalFault(s);
-    return r;
+    if (record.gpsAgeMs >= 5000) {
+        record.flags &= ~J_GPS;
+        record.speedMps = NAN;
+    }
+    if (record.sourceAgeMs > 2500) {
+        record.flags &= ~J_POWER;
+        record.voltage = record.currentMa = NAN;
+    }
+    record.uptimeMs = snapshot.uptimeMilliseconds;
+    record.utcSeconds = VehicleClock::now();
+    record.flags &= ~(J_MPU | J_RELAY | J_CRASH | J_SERVO | J_TRACKING);
+    if (snapshot.tiltValid) record.flags |= J_MPU;
+    if (snapshot.relayOn) record.flags |= J_RELAY;
+    if (snapshot.crashEvent) record.flags |= J_CRASH;
+    if (snapshot.servoReady) record.flags |= J_SERVO;
+    if (snapshot.servoTracking) record.flags |= J_TRACKING;
+    record.tilt = snapshot.tiltValid ? snapshot.tiltDegrees : NAN;
+    record.roll = snapshot.tiltValid ? snapshot.rollDegrees : NAN;
+    record.servo = snapshot.servoReady ? snapshot.servoDegrees : NAN;
+    record.throttle = static_cast<uint8_t>(std::min<uint32_t>(snapshot.throttlePercent, 100U));
+    record.pwmPermille = static_cast<uint16_t>(snapshot.dutyPermille);
+    record.state = static_cast<uint8_t>(snapshot.state);
+    record.fault = journalFault(snapshot);
+    return record;
 }
 
-bool queueJournalEvent(const JournalRecord &r)
+// Xếp sự kiện EEPROM vào hàng đợi và đếm số sự kiện bị bỏ lỡ.
+bool queueJournalEvent(const JournalRecord &record)
 {
-    if (journalEventQueue && xQueueSend(journalEventQueue,&r,0)==pdPASS) return true;
+    if (journalEventQueue && xQueueSend(journalEventQueue, &record, 0) == pdPASS) return true;
     journalDropped.fetch_add(1);
     return false;
 }
 
-// Only reads console input; EEPROM access stays in storageTask.
+// Đọc lệnh UART rồi chuyển cho tác vụ lưu trữ thực thi.
 void journalConsoleTask(void *)
 {
-    char line[32] = {}; unsigned used=0; bool overflow=false;
-    ESP_LOGI(TAG,"EEPROM commands: eeprom dump | eeprom arm (release protected history)");
-    ESP_LOGI(TAG,"Battery commands: battery status | full | test_full | test_empty | cancel | resume (prefix each with battery)");
-    for(;;) {
-        const int c=std::getchar();
-        if(c==EOF) {std::clearerr(stdin); vTaskDelay(pdMS_TO_TICKS(50)); continue;}
-        if(c=='\r' || c=='\n') {
-            line[used]=0;
-            if(!overflow && std::strcmp(line,"eeprom dump")==0) journalCommands.fetch_or(1);
-            if(!overflow && std::strcmp(line,"eeprom arm")==0) journalCommands.fetch_or(2);
-            const char *batteryNames[]={"battery status","battery full","battery test_full",
-                "battery test_empty","battery cancel","battery resume"};
-            for(uint8_t i=0;!overflow && i<6;++i) {
-                if(std::strcmp(line,batteryNames[i])==0 &&
-                   (!batteryCommands || xQueueSend(batteryCommands,&i,0)!=pdPASS))
-                    ESP_LOGW(TAG,"Battery command queue unavailable/full; retry");
+    constexpr struct {
+        const char *name;
+        BatteryCommand command;
+    } batteryRequests[] = {
+        {"battery status", BatteryStatus}, {"battery full", BatteryFull},
+        {"battery test_full", BatteryTestFull}, {"battery test_empty", BatteryTestEmpty},
+        {"battery cancel", BatteryCancel}, {"battery resume", BatteryResume},
+    };
+    char line[32] = {};
+    unsigned used = 0;
+    bool overflow = false;
+    ESP_LOGI(TAG, "EEPROM commands: eeprom dump | eeprom arm (release protected history)");
+    ESP_LOGI(TAG, "Battery commands: battery status | full | test_full | test_empty | cancel | resume (prefix each with battery)");
+    for (;;) {
+        const int c = std::getchar();
+        if (c == EOF) {
+            std::clearerr(stdin);
+            vTaskDelay(pdMS_TO_TICKS(50));
+            continue;
+        }
+        if (c == '\r' || c == '\n') {
+            line[used] = '\0';
+            if (!overflow) {
+                if (std::strcmp(line, "eeprom dump") == 0) journalCommands.fetch_or(kJournalDump);
+                if (std::strcmp(line, "eeprom arm") == 0) journalCommands.fetch_or(kJournalArm);
+                for (const auto &request : batteryRequests) {
+                    if (std::strcmp(line, request.name) != 0) continue;
+                    if (!batteryCommandQueue ||
+                        xQueueSend(batteryCommandQueue, &request.command, 0) != pdPASS)
+                        ESP_LOGW(TAG, "Battery command queue unavailable/full; retry");
+                    break;
+                }
             }
-            used=0; overflow=false;
-        } else if(c==8 || c==127) {if(used) --used;}
-        else if(used<sizeof(line)-1) line[used++]=static_cast<char>(c);
-        else overflow=true;
+            used = 0;
+            overflow = false;
+        } else if (c == 8 || c == 127) {
+            if (used) --used;
+        } else if (used < sizeof(line) - 1) {
+            line[used++] = static_cast<char>(c);
+        } else {
+            overflow = true;
+        }
     }
 }
 
-// Tác vụ lưu trữ và pin: đọc INA219 định kỳ, cập nhật SOC/SOH, xử lý lệnh
-// hiệu chuẩn và lưu trạng thái pin vào NVS. Tác vụ cũng quản lý nhật ký EEPROM;
-// chạy riêng để các thao tác I2C chậm không chặn vòng điều khiển motor.
+// Đọc INA219, cập nhật SOC và xử lý đọc ghi EEPROM, NVS.
 void storageTask(void *)
 {
     BatteryConfig batteryConfig;
@@ -317,7 +355,7 @@ void storageTask(void *)
     batteryConfig.maxGapMs = BATTERY_MAX_SAMPLE_GAP_MS;
     batteryConfig.voltageFilterMs = 5000;
     nvs_handle_t batteryNvs=0;
-    bool batteryNvsReady=nvs_open("battery",NVS_READWRITE,&batteryNvs)==ESP_OK;
+    const bool batteryNvsReady = nvs_open("battery", NVS_READWRITE, &batteryNvs) == ESP_OK;
     uint32_t savedSoc=UINT32_MAX, savedDesign=0, savedCapacity=0;
     if(batteryNvsReady && nvs_get_u32(batteryNvs,"design",&savedDesign)==ESP_OK &&
        savedDesign==static_cast<uint32_t>(batteryConfig.designCapacityMah)) {
@@ -337,7 +375,7 @@ void storageTask(void *)
     JournalRecord pending;
     pending.kind=JournalKind::Boot;
     pending.resetReason=static_cast<uint8_t>(esp_reset_reason());
-    bool hasPending=true, eventHealthy=true, writeHealthy=false;
+    bool hasPending = true;
     TickType_t lastPower=xTaskGetTickCount()-pdMS_TO_TICKS(kStoragePeriodMs);
     TickType_t lastEepromSample=xTaskGetTickCount()-pdMS_TO_TICKS(kEepromSamplePeriodMs);
     TickType_t lastEventTry=lastPower;
@@ -345,23 +383,20 @@ void storageTask(void *)
     bool batteryDirty=false, lastTestFailed=false, batteryAwaitSample=false;
     uint32_t persistedSoc=savedSoc;
     uint16_t dumpSlot=FlightRecorder::kSlots;
-    uint32_t dumpMaxSequence=0, dumped=0, dumpSkipped=0, droppedSeen=0;
+    uint32_t dumpMaxSequence = 0, dumped = 0, droppedSeen = 0;
     ESP_LOGI(TAG,"EEPROM session=%lu | pre-incident history=%s",static_cast<unsigned long>(dataLogger.session()),
              dataLogger.frozen()?"FROZEN":"RECORDING");
     for (;;) {
         const TickType_t now=xTaskGetTickCount();
-        if(!hasPending && journalEventQueue)
-            hasPending=xQueueReceive(journalEventQueue,&pending,0)==pdPASS;
-        if(hasPending && static_cast<TickType_t>(now-lastEventTry)>=pdMS_TO_TICKS(250)) {
-            lastEventTry=now;
-            const auto eventErr=dataLoggerReadyForTelemetry ? dataLogger.appendEvent(pending) : ESP_ERR_INVALID_STATE;
-            eventHealthy=eventErr==ESP_OK;
-            writeHealthy=eventHealthy;
-            if(eventHealthy) {
+        if (!hasPending) hasPending = xQueueReceive(journalEventQueue, &pending, 0) == pdPASS;
+        if (hasPending && (now - lastEventTry) >= pdMS_TO_TICKS(250)) {
+            lastEventTry = now;
+            status.writeOk = loggerReady && dataLogger.appendEvent(pending) == ESP_OK;
+            if (status.writeOk) {
                 ESP_LOGI(TAG,"EEPROM EVENT %s | t=%lu ms | session=%lu | pre=%s",FlightRecorder::kindName(pending.kind),
                          static_cast<unsigned long>(pending.uptimeMs),static_cast<unsigned long>(dataLogger.session()),
                          dataLogger.frozen()?"FROZEN":"RECORDING");
-                hasPending=false;
+                hasPending = false;
             }
         }
         if(static_cast<TickType_t>(now-lastPower)>=pdMS_TO_TICKS(kStoragePeriodMs)) {
@@ -369,40 +404,35 @@ void storageTask(void *)
             JournalRecord record;
             const bool haveRecord=xQueuePeek(storageQueue,&record,0)==pdPASS &&
                 static_cast<uint32_t>(xTaskGetTickCount()*portTICK_PERIOD_MS)-record.uptimeMs<=1500U;
-            const esp_err_t err = powerMonitorReadyForTelemetry
-                ? powerMonitor.read(&status.power) : ESP_ERR_INVALID_STATE;
+            const esp_err_t err = powerReady ? powerMonitor.read(&status.power) : ESP_ERR_INVALID_STATE;
             status.powerValid = err == ESP_OK && std::isfinite(status.power.busVoltageVolts) &&
                                 std::isfinite(status.power.currentMilliamps);
             status.sampledAt = xTaskGetTickCount();
-            // Integrate each sensor observation once, never cached telemetry frames.
+            // Cập nhật tích phân dòng một lần cho mỗi mẫu INA219.
             status.battery = batteryEstimator.update(status.power.busVoltageVolts,
                 status.power.rawCurrentMilliamps, status.powerValid,
                 static_cast<uint32_t>(status.sampledAt * portTICK_PERIOD_MS));
             batteryAwaitSample=false;
-            if(batteryEstimator.capacityTestFailed() && !lastTestFailed)
+            const bool testFailed = batteryEstimator.capacityTestFailed();
+            if (testFailed && !lastTestFailed)
                 ESP_LOGW(TAG,"BATTERY capacity test INVALID: missing data, long gap or charging; repeat from full; old SOH retained");
-            lastTestFailed=batteryEstimator.capacityTestFailed();
-            // Keep INA219/SOC integration at 1 Hz, but write periodic EEPROM
-            // samples every 5 s to extend retention without slowing battery estimation.
+            lastTestFailed = testFailed;
+            // Cập nhật SOC mỗi giây và lưu mẫu EEPROM mỗi 5 giây.
             if(static_cast<TickType_t>(now-lastEepromSample)>=pdMS_TO_TICKS(kEepromSamplePeriodMs)) {
                 lastEepromSample=now;
-                // Use the coherent telemetry context as captured, not later sensor data
-                // relabelled with an earlier event/control timestamp. Drain critical
-                // events before adding a later periodic sample to the ring.
-                const bool eventsWaiting=hasPending ||
-                    (journalEventQueue && uxQueueMessagesWaiting(journalEventQueue)>0);
-                if(haveRecord && dataLoggerReadyForTelemetry && eventHealthy && !eventsWaiting)
-                    writeHealthy=dataLogger.appendSample(record)==ESP_OK;
+                // Ưu tiên ghi sự kiện rồi mới ghi mẫu định kỳ đã chụp.
+                const bool eventsWaiting = hasPending || uxQueueMessagesWaiting(journalEventQueue) != 0;
+                if (haveRecord && loggerReady && !eventsWaiting)
+                    status.writeOk = dataLogger.appendSample(record) == ESP_OK;
             }
-            status.writeOk=writeHealthy;
             xQueueOverwrite(storageStatusQueue, &status);
         }
-        uint8_t batteryCommand=0;
-        const bool handledBatteryCommand=batteryCommands && xQueueReceive(batteryCommands,&batteryCommand,0)==pdPASS;
+        BatteryCommand batteryCommand = BatteryStatus;
+        const bool handledBatteryCommand = batteryCommandQueue &&
+            xQueueReceive(batteryCommandQueue, &batteryCommand, 0) == pdPASS;
         if(handledBatteryCommand) {
             bool accepted=true;
             const bool fresh=status.powerValid && (xTaskGetTickCount()-status.sampledAt)<=pdMS_TO_TICKS(1500) &&
-                std::isfinite(status.power.busVoltageVolts) &&
                 status.power.busVoltageVolts>=batteryConfig.emptyVolts*0.5F;
             switch(batteryCommand) {
             case BatteryFull: accepted=fresh && batteryEstimator.setSoc(100); break;
@@ -410,10 +440,10 @@ void storageTask(void *)
             case BatteryTestEmpty: accepted=fresh && batteryEstimator.finishCapacityTest(); break;
             case BatteryCancel: batteryEstimator.cancelCapacityTest(); break;
             case BatteryResume: accepted=fresh && savedSoc<=10000 && batteryEstimator.setSoc(savedSoc/100.0F); break;
-            default: break;
+            case BatteryStatus: break;
             }
             if(batteryCommand!=BatteryStatus) {
-                ESP_LOGI(TAG,"BATTERY command=%u %s",batteryCommand,accepted?"OK":"REJECTED: check PACK scope, fresh sensor, calibration state and saved SOC");
+                ESP_LOGI(TAG,"BATTERY command=%u %s",static_cast<unsigned>(batteryCommand),accepted?"OK":"REJECTED: check PACK scope, fresh sensor, calibration state and saved SOC");
                 if(accepted) {batteryDirty=true; batteryAwaitSample=true;}
             }
             ESP_LOGI(TAG,"BATTERY scope=%s | capacity=%.0f/%.0f mAh | test=%s | discharge=%.2f mAh",
@@ -423,8 +453,7 @@ void storageTask(void *)
         }
         const uint32_t checkpointSoc=status.battery.method==BatterySocMethod::CoulombCount && status.battery.socValid
             ? static_cast<uint32_t>(std::lround(status.battery.socPercent*100.0F)) : UINT32_MAX;
-        // Save at most once per minute, except explicit calibration or invalidation.
-        // Do not publish a pre-command SOC checkpoint; wait for the next sensor sample.
+        // Lưu SOC sau mẫu INA219 mới, thường mỗi phút hoặc ngay sau hiệu chỉnh.
         if(batteryNvsReady && !handledBatteryCommand && !batteryAwaitSample && (xTaskGetTickCount()-status.sampledAt)<pdMS_TO_TICKS(200) &&
            (now-lastBatterySave)>=pdMS_TO_TICKS(1000) &&
            (batteryDirty || (now-lastBatterySave)>=pdMS_TO_TICKS(60000) ||
@@ -443,12 +472,14 @@ void storageTask(void *)
             droppedSeen=dropped;
         }
         const auto commands=journalCommands.exchange(0);
-        if(commands&2) {
-            const auto err=dataLoggerReadyForTelemetry ? dataLogger.armHistory() : ESP_ERR_INVALID_STATE;
+        if (commands & kJournalArm) {
+            const auto err = loggerReady ? dataLogger.armHistory() : ESP_ERR_INVALID_STATE;
             ESP_LOGI(TAG,"EEPROM arm protected history: %s",esp_err_to_name(err));
         }
-        if((commands&1) && dataLoggerReadyForTelemetry) {
-            dumpSlot=0; dumped=dumpSkipped=0; dumpMaxSequence=dataLogger.sequence();
+        if ((commands & kJournalDump) && loggerReady) {
+            dumpSlot = 0;
+            dumped = 0;
+            dumpMaxSequence = dataLogger.sequence();
             ESP_LOGI(TAG,"EEPROM DUMP BEGIN | order=physical slots; sort by session/seq | bound=%lu",
                      static_cast<unsigned long>(dumpMaxSequence));
             std::puts(FlightRecorder::kCsvHeader);
@@ -457,39 +488,34 @@ void storageTask(void *)
             JournalRecord r; const auto err=dataLogger.readSlot(dumpSlot,&r);
             if(err==ESP_OK && (r.kind==JournalKind::Legacy || static_cast<int32_t>(r.sequence-dumpMaxSequence)<=0)) {
                 FlightRecorder::printCsv(dumpSlot,r); ++dumped;
-            } else ++dumpSkipped;
+            }
             if(++dumpSlot==FlightRecorder::kSlots)
                 ESP_LOGI(TAG,"EEPROM DUMP END | rows=%lu | empty/bad/newer/read-error=%lu",
-                         static_cast<unsigned long>(dumped),static_cast<unsigned long>(dumpSkipped));
+                         static_cast<unsigned long>(dumped), static_cast<unsigned long>(dumpSlot - dumped));
         }
         vTaskDelay(pdMS_TO_TICKS(20));
     }
 }
 
+// Gom dữ liệu điều khiển và cảm biến để ghi nhật ký, gửi MQTT và in Monitor.
 void telemetryTask(void *)
 {
-    PowerReading powerReading = {};
     GpsFix gpsFix = {};
     GpsFix lastPosition = {};
-    uint32_t lastPositionAt=0;
-    bool havePosition=false, firstFixQueued=false;
+    uint32_t lastPositionAt = 0;
+    bool firstFixQueued = false;
     bool crashQueued = false;
-    float ambientLux = -1.0F;
-    uint32_t lightDuty = 0;
     TickType_t lastMonitor = xTaskGetTickCount() - pdMS_TO_TICKS(kMonitorPeriodMs);
 
     for (;;) {
         TelemetrySnapshot snapshot = {};
-        const BaseType_t received = xQueueReceive(
-            telemetryQueue, &snapshot, pdMS_TO_TICKS(100));
+        const bool received = xQueueReceive(
+            telemetryQueue, &snapshot, pdMS_TO_TICKS(100)) == pdPASS;
         LightSnapshot light = {};
-        if (lightQueue != nullptr && xQueuePeek(lightQueue, &light, 0) == pdPASS) {
-            ambientLux = light.ambientLux;
-            lightDuty = light.duty;
-        }
+        const bool haveLight = lightQueue && xQueuePeek(lightQueue, &light, 0) == pdPASS;
         VehicleClock::poll();
-        // Drain UART between snapshots (normally every 100 ms).
-        if (gpsTrackerReadyForTelemetry) {
+        // Đọc GPS giữa các lần nhận mẫu điều khiển.
+        if (gpsReady) {
             const esp_err_t gpsErr = gpsTracker.readFix(&gpsFix);
             VehicleClock::offerGps(gpsTracker.utcSeconds());
             if (gpsErr != ESP_OK && gpsErr != ESP_ERR_NOT_FOUND) {
@@ -497,13 +523,12 @@ void telemetryTask(void *)
             }
         }
 
-        if (received != pdPASS) continue;
+        if (!received) continue;
         const GpsDiagnostics gpsDiagnostics = gpsTracker.diagnostics();
         StorageSnapshot storage = {};
         const bool storageFresh = storageStatusQueue != nullptr &&
             xQueuePeek(storageStatusQueue, &storage, 0) == pdPASS &&
             static_cast<TickType_t>(xTaskGetTickCount() - storage.sampledAt) <= pdMS_TO_TICKS(2500);
-        powerReading = storage.power;
         const bool powerValid = storageFresh && storage.powerValid;
         BatteryTelemetry battery;
         battery.wholePackCurrent = BATTERY_CURRENT_MEASURES_WHOLE_PACK != 0;
@@ -520,20 +545,18 @@ void telemetryTask(void *)
         record.tiltDegrees = snapshot.rollValid ? snapshot.tiltDegrees : std::numeric_limits<float>::quiet_NaN();
         record.crashDetected = snapshot.crashEvent;
         record.throttlePercent = static_cast<uint32_t>(snapshot.filteredThrottlePercent + 0.5F);
-        // Live telemetry uses NaN; the journal encodes explicit unknown sentinels.
-        record.busVoltageVolts = powerValid ? powerReading.busVoltageVolts : std::numeric_limits<float>::quiet_NaN();
-        record.currentMilliamps = powerValid ? powerReading.currentMilliamps : std::numeric_limits<float>::quiet_NaN();
+        record.busVoltageVolts = powerValid ? storage.power.busVoltageVolts : std::numeric_limits<float>::quiet_NaN();
+        record.currentMilliamps = powerValid ? storage.power.currentMilliamps : std::numeric_limits<float>::quiet_NaN();
         record.gps = gpsFix;
 
-        const uint32_t observedMs=static_cast<uint32_t>(xTaskGetTickCount()*portTICK_PERIOD_MS);
-        if(gpsFix.valid) {
-            const uint32_t age=gpsTracker.fixAgeMs();
-            if(age!=UINT32_MAX) {lastPosition=gpsFix; lastPositionAt=observedMs-age; havePosition=true;}
+        const uint32_t observedMs = static_cast<uint32_t>(xTaskGetTickCount() * portTICK_PERIOD_MS);
+        const uint32_t fixAgeMs = gpsFix.valid ? gpsTracker.fixAgeMs() : UINT32_MAX;
+        if (fixAgeMs != UINT32_MAX) {
+            lastPosition = gpsFix;
+            lastPositionAt = observedMs - fixAgeMs;
         }
-        JournalRecord journal;
-        journal.uptimeMs=snapshot.uptimeMilliseconds;
-        journal=journalControl(snapshot,journal);
-        // Timestamp the assembled observation; event records retain their control timestamp.
+        JournalRecord journal = journalControl(snapshot, {.uptimeMs = snapshot.uptimeMilliseconds});
+        // Mẫu định kỳ dùng thời điểm thu thập, sự kiện giữ thời điểm từ tác vụ điều khiển.
         journal.uptimeMs=observedMs;
         journal.utcSeconds=VehicleClock::now();
         if(powerValid) {
@@ -541,23 +564,28 @@ void telemetryTask(void *)
             journal.sourceAgeMs=static_cast<uint16_t>(std::min<uint32_t>(
                 (xTaskGetTickCount()-storage.sampledAt)*portTICK_PERIOD_MS,UINT16_MAX-1U));
         }
-        if(havePosition) {
-            journal.flags|=J_POSITION; journal.latitude=lastPosition.latitudeDegrees; journal.longitude=lastPosition.longitudeDegrees;
-            journal.gpsAgeMs=observedMs-lastPositionAt;
-            journal.satellites=static_cast<uint8_t>(std::min<uint32_t>(lastPosition.satellitesUsed,255U));
-            if(gpsFix.valid && journal.gpsAgeMs<5000) {journal.flags|=J_GPS; journal.speedMps=gpsFix.speedMetersPerSecond;}
+        if (lastPosition.valid) {
+            journal.flags |= J_POSITION;
+            journal.latitude = lastPosition.latitudeDegrees;
+            journal.longitude = lastPosition.longitudeDegrees;
+            journal.gpsAgeMs = observedMs - lastPositionAt;
+            journal.satellites = static_cast<uint8_t>(std::min<uint32_t>(lastPosition.satellitesUsed, 255U));
+            if (gpsFix.valid && journal.gpsAgeMs < 5000) {
+                journal.flags |= J_GPS;
+                journal.speedMps = gpsFix.speedMetersPerSecond;
+            }
         }
-        const bool journalLightFresh=lightQueue && (xTaskGetTickCount()-light.sampledAt)<=pdMS_TO_TICKS(500);
-        if(journalLightFresh && light.outputValid) journal.flags|=J_LIGHT;
-        if(journalLightFresh && light.faultBlink) journal.flags|=J_BLINK;
-        journal.lux=journalLightFresh && ambientLux>=0 ? ambientLux : NAN;
-        journal.lightDuty=static_cast<uint8_t>(lightDuty);
+        const bool lightFresh = haveLight && (xTaskGetTickCount() - light.sampledAt) <= pdMS_TO_TICKS(500);
+        if (lightFresh && light.outputValid) journal.flags |= J_LIGHT;
+        if (lightFresh && light.faultBlink) journal.flags |= J_BLINK;
+        journal.lux = lightFresh && light.ambientLux >= 0 ? light.ambientLux : NAN;
+        journal.lightDuty = static_cast<uint8_t>(light.duty);
         if(!firstFixQueued && (journal.flags&J_GPS)) {
             JournalRecord event=journal; event.kind=JournalKind::FirstFix;
             firstFixQueued=queueJournalEvent(event);
         }
 
-        // The crash bit remains latched in every control snapshot until reset.
+        // Đưa cảnh báo ngã vào hàng đợi MQTT một lần.
         if (snapshot.crashEvent && !crashQueued && crashQueue != nullptr) {
             crashQueued = xQueueSend(crashQueue, &gpsFix, 0) == pdPASS;
         }
@@ -565,11 +593,9 @@ void telemetryTask(void *)
         if (storageQueue != nullptr) xQueueOverwrite(storageQueue, &journal);
         if (networkQueue != nullptr) {
             LightingTelemetry lighting = {};
-            const bool lightFresh = lightQueue != nullptr &&
-                static_cast<TickType_t>(xTaskGetTickCount() - light.sampledAt) <= pdMS_TO_TICKS(500);
             lighting.outputValid = lightFresh && light.outputValid;
-            lighting.ambientLux = lightFresh ? ambientLux : -1.0F;
-            lighting.dutyPercent = lightDuty;
+            lighting.ambientLux = lightFresh ? light.ambientLux : -1.0F;
+            lighting.dutyPercent = light.duty;
             lighting.faultBlink = light.faultBlink;
             lighting.servoReady = snapshot.servoReady;
             lighting.servoTracking = snapshot.servoTracking;
@@ -585,8 +611,7 @@ void telemetryTask(void *)
         if (static_cast<TickType_t>(monitorNow - lastMonitor) < pdMS_TO_TICKS(kMonitorPeriodMs)) continue;
         lastMonitor = monitorNow;
         const char *phase = phaseName(snapshot.state);
-        const char *eepromStatus = !dataLoggerReadyForTelemetry ? "MISSING"
-                                                                : (eepromWriteOk ? "OK" : "WRITE_ERROR");
+        const char *eepromStatus = !loggerReady ? "MISSING" : eepromWriteOk ? "OK" : "WRITE_ERROR";
 
         char realtime[32] = "CHUA DONG BO";
         const uint32_t utcNow = VehicleClock::now();
@@ -604,27 +629,27 @@ void telemetryTask(void *)
                  static_cast<unsigned long>(snapshot.throttlePercent),
                  static_cast<double>(snapshot.dutyPermille / 10.0F),
                  snapshot.relayOn ? "ON" : "OFF");
-        if (crashDetectorReadyForTelemetry && snapshot.rollValid && snapshot.state != ControlState::Fault) {
+        if (mpuReady && snapshot.rollValid && snapshot.state != ControlState::Fault) {
             MONITOR_LOGI("MPU6050 OK | tilt=%.0f deg", static_cast<double>(record.tiltDegrees));
         } else {
-            MONITOR_LOGI("MPU6050 %s", !crashDetectorReadyForTelemetry ? "MISSING" :
+            MONITOR_LOGI("MPU6050 %s", !mpuReady ? "MISSING" :
                      snapshot.state == ControlState::Fault ? "PAUSED_FAULT" : "RECOVERING");
         }
-        if (std::isfinite(ambientLux) && ambientLux >= 0.0F) {
-            MONITOR_LOGI("BH1750  OK | lux=%.0f", static_cast<double>(ambientLux));
+        if (std::isfinite(light.ambientLux) && light.ambientLux >= 0.0F) {
+            MONITOR_LOGI("BH1750  OK | lux=%.0f", static_cast<double>(light.ambientLux));
         } else {
             MONITOR_LOGI("BH1750  UNAVAILABLE");
         }
         MONITOR_LOGI("LIGHT   %s | duty=%lu%%",
                  snapshot.state == ControlState::Fault ? "BLINK" :
-                 (lightDuty > 0U ? "ON" : "OFF"),
-                 static_cast<unsigned long>(lightDuty));
+                 (light.duty > 0U ? "ON" : "OFF"),
+                 static_cast<unsigned long>(light.duty));
         MONITOR_LOGI("EEPROM  %s", eepromStatus);
         if (powerValid) {
             MONITOR_LOGI("INA219  OK | %.2f V | %.0f mA",
                      static_cast<double>(record.busVoltageVolts),
                      static_cast<double>(record.currentMilliamps));
-        } else if (powerMonitorReadyForTelemetry) {
+        } else if (powerReady) {
             MONITOR_LOGW("INA219  DATA_UNAVAILABLE | read failed, pending or stale");
         } else {
             MONITOR_LOGI("INA219  MISSING");
@@ -677,19 +702,15 @@ void telemetryTask(void *)
     }
 }
 
-// Giới hạn tốc độ thay đổi PWM từ current đến target; đơn vị là phần nghìn
-// (1000 tương ứng 100%). Kết quả là duty cho một chu kỳ điều khiển tiếp theo.
+// Giới hạn bước tăng hoặc giảm PWM trong một chu kỳ điều khiển.
 uint32_t rampDuty(uint32_t current, uint32_t target)
 {
-    // Duty is in permille: increase by at most 1% or decrease by 2% per cycle.
     target = std::min<uint32_t>(target, 1000U);
     if (target > current) return current + std::min<uint32_t>(target - current, 10U);
     return current - std::min<uint32_t>(current - target, 20U);
 }
 
-// Tác vụ điều khiển chính: đọc tay ga, lọc và điều chỉnh PWM, điều khiển relay
-// theo trạng thái khởi động. Khi phát hiện lỗi an toàn, yêu cầu dừng motor;
-// tác vụ cũng phối hợp với các thành phần cảm biến và gửi trạng thái giám sát.
+// Chạy máy trạng thái motor, kiểm tra MPU6050 và cập nhật servo.
 void controlTask(void *)
 {
     const TickType_t relaySettle = pdMS_TO_TICKS(100);
@@ -699,7 +720,6 @@ void controlTask(void *)
     bool relayOn = false;
     uint32_t duty = 0;
     float filteredThrottle = 0.0F;
-    float lastTiltDegrees = 0.0F;
     MpuHealth mpuHealth;
     const char *faultReason = "";
 
@@ -748,28 +768,28 @@ void controlTask(void *)
     }
 
     err = crashDetector.initialize();
-    const bool crashDetectorReady = (err == ESP_OK) && crashDetector.isAvailable();
-    if (!crashDetectorReady) {
+    mpuReady = err == ESP_OK && crashDetector.isAvailable();
+    if (!mpuReady) {
         const esp_err_t missingCause = err == ESP_OK ? ESP_ERR_NOT_FOUND : err;
         ESP_LOGW(TAG, "MPU6050 unavailable: %s", esp_err_to_name(missingCause));
         triggerSafetyFault("MPU6050 required but unavailable", missingCause);
     }
 
     err = powerMonitor.initialize();
-    const bool powerMonitorReady = (err == ESP_OK);
-    if (!powerMonitorReady) {
+    powerReady = err == ESP_OK;
+    if (!powerReady) {
         ESP_LOGW(TAG, "INA219 unavailable: %s", esp_err_to_name(err));
     }
 
     err = gpsTracker.initialize();
-    const bool gpsTrackerReady = (err == ESP_OK);
-    if (!gpsTrackerReady) {
+    gpsReady = err == ESP_OK;
+    if (!gpsReady) {
         ESP_LOGW(TAG, "NEO-6M unavailable: %s", esp_err_to_name(err));
     }
 
     err = dataLogger.initialize();
-    const bool dataLoggerReady = (err == ESP_OK);
-    if (!dataLoggerReady) {
+    loggerReady = err == ESP_OK;
+    if (!loggerReady) {
         ESP_LOGW(TAG, "AT24C512N unavailable: %s", esp_err_to_name(err));
     } else {
         ESP_LOGI(TAG,"EEPROM restored | next session=%lu | last seq=%lu | pre=%s",
@@ -777,12 +797,7 @@ void controlTask(void *)
                  dataLogger.frozen()?"FROZEN":"RECORDING");
     }
 
-    crashDetectorReadyForTelemetry = crashDetectorReady;
-    powerMonitorReadyForTelemetry = powerMonitorReady;
-    gpsTrackerReadyForTelemetry = gpsTrackerReady;
-    dataLoggerReadyForTelemetry = dataLoggerReady;
-
-    // Publish all initialization flags before starting their consumer tasks.
+    // Các tác vụ có thể đọc cờ khởi tạo ngay khi được tạo.
     networkQueue = xQueueCreate(1, sizeof(NetworkSnapshot));
     crashQueue = xQueueCreate(1, sizeof(GpsFix));
     if (networkQueue == nullptr || crashQueue == nullptr ||
@@ -832,24 +847,24 @@ void controlTask(void *)
     ESP_LOGI(TAG, "CONTROL START: phase=%s; throttle <=2%% to arm immediately; start >=5%%.", phaseName(state));
 
     TickType_t lastWake = xTaskGetTickCount();
-    TickType_t lastLog = lastWake;
+    TickType_t lastTelemetry = lastWake;
     TickType_t lastServoUpdate = lastWake;
     bool crashEventLatched = false;
     ControlState lastReportedState = ControlState::Locked;
 
     for (;;) {
         const TickType_t now = xTaskGetTickCount();
-        float tiltDegrees = lastTiltDegrees;
+        float tiltDegrees = 0.0F;
         bool crashDetected = false;
 
-        // A latched fault pauses MPU traffic until reset instead of hammering a failed bus.
-        err = (!crashDetectorReady || state == ControlState::Fault)
+        // Tạm dừng đọc MPU sau khi khóa do sự cố.
+        err = (!mpuReady || state == ControlState::Fault)
             ? ESP_ERR_INVALID_STATE :
             crashDetector.update(&tiltDegrees, &crashDetected);
         const bool tiltValid = err == ESP_OK && crashDetector.isAvailable();
         bool rollValid = tiltValid;
         const float rollDegrees = rollValid ? crashDetector.rollDegrees() : 0.0F;
-        if (crashDetectorReady && state != ControlState::Fault) {
+        if (mpuReady && state != ControlState::Fault) {
             const auto health = mpuHealth.update(rollValid,
                 static_cast<uint32_t>(xTaskGetTickCount() * portTICK_PERIOD_MS));
             if (health != MpuHealth::State::Healthy) {
@@ -864,21 +879,16 @@ void controlTask(void *)
                 }
                 if (health == MpuHealth::State::Fault)
                     triggerSafetyFault("MPU6050 recovery deadline exceeded", ESP_ERR_TIMEOUT);
-                // Even a single good sample is not enough to resume servo tracking.
+                // Servo chờ MPU phục hồi ổn định rồi mới bù góc.
                 rollValid = false;
             } else if (state == ControlState::SensorWait) {
                 state = ControlState::Locked;
                 ESP_LOGI(TAG, "MPU RECOVERED: return throttle <=2%% to re-arm immediately");
             }
         }
-        if (err == ESP_OK) {
-            lastTiltDegrees = tiltDegrees;
-            if (crashDetected) {
-                if (!crashEventLatched) {
-                    crashEventLatched = true;
-                }
-                triggerSafetyFault("Crash detected (Tilt >= 60 deg)", ESP_ERR_INVALID_STATE);
-            }
+        if (err == ESP_OK && crashDetected) {
+            crashEventLatched = true;
+            triggerSafetyFault("Crash detected (Tilt >= 60 deg)", ESP_ERR_INVALID_STATE);
         }
 
         int raw = 0;
@@ -889,14 +899,13 @@ void controlTask(void *)
             throttle = 0;
         } else if (kInvertThrottleDirection) {
             throttle = (throttle <= 100U) ? (100U - throttle) : 0U;
-            int bounded = raw < THROTTLE_ADC_MIN ? THROTTLE_ADC_MIN :
-                          raw > THROTTLE_ADC_MAX ? THROTTLE_ADC_MAX : raw;
+            const int bounded = std::clamp<int>(raw, THROTTLE_ADC_MIN, THROTTLE_ADC_MAX);
             raw = THROTTLE_ADC_MAX - (bounded - THROTTLE_ADC_MIN);
         }
 
         if (state != ControlState::Fault && state != ControlState::SensorWait) {
             if (throttle <= kZeroThrottle) {
-                // Stop on the first valid low-throttle sample, bypassing the ramp.
+                // Về mức ga thấp thì ngắt PWM ngay.
                 filteredThrottle = 0.0F;
                 if (relayOn || duty != 0) {
                     requireOk(motor.setMotorDutyPercent(0), "stop PWM");
@@ -913,8 +922,7 @@ void controlTask(void *)
                     ESP_LOGI(TAG, "ARMED: zero throttle detected; throttle may now start motor.");
                 }
             } else {
-                const int boundedRaw = raw < THROTTLE_ADC_MIN ? THROTTLE_ADC_MIN :
-                                       raw > THROTTLE_ADC_MAX ? THROTTLE_ADC_MAX : raw;
+                const int boundedRaw = std::clamp<int>(raw, THROTTLE_ADC_MIN, THROTTLE_ADC_MAX);
                 const float target = (boundedRaw - THROTTLE_ADC_MIN) * 1000.0F /
                                      (THROTTLE_ADC_MAX - THROTTLE_ADC_MIN);
                 filteredThrottle += 0.2F * (target - filteredThrottle);
@@ -942,7 +950,7 @@ void controlTask(void *)
             }
         }
 
-        // Retry safe outputs if an earlier stop API failed. Never re-enable here.
+        // Thử lại lệnh tắt PWM và relay ở mỗi vòng khi đã khóa do sự cố.
         if (state == ControlState::Fault) {
             motor.setMotorDutyPercent(0);
             motor.setMotorPowerEnabled(false);
@@ -952,7 +960,7 @@ void controlTask(void *)
             rollValid = false;
         }
 
-        // Servo shares the control task's MPU sample, never reads I2C1 or waits on MQTT.
+        // Servo dùng lại mẫu MPU của vòng điều khiển.
         const TickType_t servoNow = xTaskGetTickCount();
         if (headlightServo.isReady()) {
             const esp_err_t servoErr = headlightServo.update(
@@ -962,45 +970,43 @@ void controlTask(void *)
         }
         lastServoUpdate = servoNow;
 
-        // Live state every 200 ms, or immediately on a control-state transition.
+        // Gửi mẫu mỗi 200 ms hoặc ngay khi trạng thái điều khiển đổi.
         if (state != lastReportedState ||
-            static_cast<TickType_t>(now - lastLog) >= pdMS_TO_TICKS(kTelemetryPeriodMs)) {
-            {
-                TelemetrySnapshot snapshot = {};
-                snapshot.uptimeMilliseconds = static_cast<uint32_t>(xTaskGetTickCount() * portTICK_PERIOD_MS);
-                snapshot.tiltDegrees = tiltDegrees;
-                snapshot.throttleRaw = raw;
-                snapshot.throttlePercent = throttle;
-                snapshot.filteredThrottlePercent = filteredThrottle / 10.0F;
-                snapshot.dutyPermille = duty;
-                snapshot.relayOn = relayOn;
-                snapshot.state = state;
-                snapshot.crashEvent = crashEventLatched;
-                snapshot.rollDegrees = rollDegrees;
-                snapshot.rollValid = rollValid;
-                snapshot.tiltValid = tiltValid;
-                snapshot.servoDegrees = headlightServo.angleDegrees();
-                snapshot.servoTargetDegrees = headlightServo.targetDegrees();
-                snapshot.servoReady = headlightServo.isReady();
-                snapshot.servoTracking = headlightServo.tracking();
-                snapshot.faultReason = faultReason;
-                if(telemetryQueue) xQueueOverwrite(telemetryQueue, &snapshot);
-                if(state!=lastReportedState) {
-                    JournalRecord context;
-                    if(storageQueue) xQueuePeek(storageQueue,&context,0);
-                    JournalRecord event=journalControl(snapshot,context);
-                    event.kind=state==ControlState::Running ? JournalKind::Start :
-                        state==ControlState::SensorWait ? JournalKind::MpuLost :
-                        state==ControlState::Fault ? (crashEventLatched ? JournalKind::Crash : JournalKind::Fault) :
-                        lastReportedState==ControlState::SensorWait ? JournalKind::Recovered : JournalKind::StateChange;
-                    queueJournalEvent(event);
-                }
+            static_cast<TickType_t>(now - lastTelemetry) >= pdMS_TO_TICKS(kTelemetryPeriodMs)) {
+            TelemetrySnapshot snapshot = {};
+            snapshot.uptimeMilliseconds = static_cast<uint32_t>(xTaskGetTickCount() * portTICK_PERIOD_MS);
+            snapshot.tiltDegrees = tiltDegrees;
+            snapshot.throttleRaw = raw;
+            snapshot.throttlePercent = throttle;
+            snapshot.filteredThrottlePercent = filteredThrottle / 10.0F;
+            snapshot.dutyPermille = duty;
+            snapshot.relayOn = relayOn;
+            snapshot.state = state;
+            snapshot.crashEvent = crashEventLatched;
+            snapshot.rollDegrees = rollDegrees;
+            snapshot.rollValid = rollValid;
+            snapshot.tiltValid = tiltValid;
+            snapshot.servoDegrees = headlightServo.angleDegrees();
+            snapshot.servoTargetDegrees = headlightServo.targetDegrees();
+            snapshot.servoReady = headlightServo.isReady();
+            snapshot.servoTracking = headlightServo.tracking();
+            snapshot.faultReason = faultReason;
+            if (telemetryQueue) xQueueOverwrite(telemetryQueue, &snapshot);
+            if (state != lastReportedState) {
+                JournalRecord context;
+                if (storageQueue) xQueuePeek(storageQueue, &context, 0);
+                JournalRecord event = journalControl(snapshot, context);
+                event.kind = state == ControlState::Running ? JournalKind::Start :
+                    state == ControlState::SensorWait ? JournalKind::MpuLost :
+                    state == ControlState::Fault ? (crashEventLatched ? JournalKind::Crash : JournalKind::Fault) :
+                    lastReportedState == ControlState::SensorWait ? JournalKind::Recovered : JournalKind::StateChange;
+                queueJournalEvent(event);
             }
-            lastLog = now;
+            lastTelemetry = now;
             lastReportedState = state;
         }
 
-        // Skip missed periods; do not issue burst I2C reads to catch up after a timeout.
+        // Bỏ chu kỳ đã lỡ để tránh đọc I2C dồn dập sau timeout.
         const TickType_t period = pdMS_TO_TICKS(kControlPeriodMs);
         if (static_cast<TickType_t>(xTaskGetTickCount() - lastWake) >= period)
             lastWake = xTaskGetTickCount();
@@ -1010,11 +1016,13 @@ void controlTask(void *)
 
 } // namespace
 
+// Khởi tạo NVS, hàng đợi lệnh pin và tác vụ điều khiển chính.
 extern "C" void app_main(void)
 {
-    const auto nvsErr=nvs_flash_init();
-    if(nvsErr!=ESP_OK) ESP_LOGW(TAG,"NVS initialization failed: %s; stored battery state unavailable",esp_err_to_name(nvsErr));
-    batteryCommands=xQueueCreate(8,sizeof(uint8_t));
+    const auto nvsErr = nvs_flash_init();
+    if (nvsErr != ESP_OK)
+        ESP_LOGW(TAG, "NVS initialization failed: %s; stored battery state unavailable", esp_err_to_name(nvsErr));
+    batteryCommandQueue = xQueueCreate(8, sizeof(BatteryCommand));
 #if CONFIG_FREERTOS_UNICORE
     constexpr BaseType_t controlCore = 0;
 #else
