@@ -1,31 +1,25 @@
 """Extract EEPROM_CSV lines from saved Monitor output into a readable CSV."""
 import argparse
 import csv
-import io
 import math
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
 
 STATES = ["LOCKED", "READY", "RELAY_WAIT", "RUNNING", "SENSOR_WAIT", "FAULT_LOCKED"]
 STATE_LABELS = {
-    "LOCKED": "LOCKED",
-    "READY": "READY",
     "RELAY_WAIT": "READY",
-    "RUNNING": "RUNNING",
-    "SENSOR_WAIT": "SENSOR_WAIT",
     "FAULT_LOCKED": "LOCKED",
-    "NOT_STORED": "NOT_STORED",
-    "UNKNOWN": "UNKNOWN",
 }
 FAULTS = ["NONE", "MPU_UNAVAILABLE", "MPU_READ_OR_TIMEOUT", "THROTTLE_ADC",
           "OUTPUT_OR_INIT", "CRASH", "TASK_ALLOCATION", "OTHER"]
-# JournalFlag bits used by the export.
+# Các cờ bản ghi dùng cho vị trí GPS và lệnh relay.
 FLAG_HAS_POSITION = 1 << 3
 FLAG_RELAY_COMMAND = 1 << 5
+VIETNAM_TIMEZONE = timezone(timedelta(hours=7))
 
 
 def gps_map_url(row):
-    """Build map links only for explicitly present, valid coordinates."""
+    """Tạo liên kết bản đồ khi bản ghi chứa tọa độ hợp lệ."""
     if not row["has_position"]:
         return ""
     try:
@@ -38,18 +32,19 @@ def gps_map_url(row):
 
 
 def extract(text):
+    """Đọc các bản ghi EEPROM_CSV hợp lệ và loại mẫu định kỳ trùng."""
     header = None
     records = {}
     for line in text.splitlines():
         at = line.find("EEPROM_CSV,")
         if at < 0:
             continue
-        values = next(csv.reader(io.StringIO(line[at:])))
+        values = next(csv.reader([line[at:]]))
         if len(values) > 1 and values[1] == "region":
             header = values
             continue
         if not header or len(values) != len(header):
-            continue  # Truncated/interleaved lines must not become plausible data.
+            continue  # Bỏ dòng bị cắt hoặc xen lẫn log khác.
         row = dict(zip(header, values))
         try:
             session, seq, slot = (int(row[key]) for key in ("session", "seq", "slot"))
@@ -71,16 +66,13 @@ def extract(text):
         try:
             utc = int(row.pop("utc_seconds", 0))
             if 1704067200 <= utc < 4102444800:
-                instant = datetime.fromtimestamp(utc, timezone.utc)
-                row["time"] = instant.astimezone(timezone(timedelta(hours=7))).strftime("%Y-%m-%d %H:%M:%S")
+                row["time"] = datetime.fromtimestamp(utc, VIETNAM_TIMEZONE).strftime("%Y-%m-%d %H:%M:%S")
         except (ValueError, TypeError, OverflowError, OSError):
             pass
         records[(session, seq, row["region"], slot)] = row
 
-    # Older recorder firmware wrote every periodic sample into both the main
-    # sample ring and PRE history. Keep one copy per session/sequence in
-    # exports, while retaining samples that only remain in the PRE area.
-    # Event and startup records are never collapsed here.
+    # Firmware cũ có thể lưu mẫu ở cả vòng mẫu và vùng PRE.
+    # Giữ một mẫu mỗi cặp phiên và số thứ tự, cùng toàn bộ sự kiện và phiên khởi động.
     exported = {}
     for key in sorted(records):
         row = records[key]
@@ -95,7 +87,7 @@ def extract(text):
 
 
 def reset_description(value):
-    # esp_reset_reason_t in ESP-IDF 5.5; not the ROM reset reason codes.
+    """Đổi mã reset esp_reset_reason_t của ESP-IDF thành mô tả tiếng Việt."""
     labels = ["Không xác định nguyên nhân reset", "Bật nguồn", "Reset từ chân ngoài",
               "Reset bằng phần mềm", "Reset do lỗi chương trình", "Reset do watchdog ngắt",
               "Reset do watchdog tác vụ", "Reset do watchdog", "Thức dậy từ deep sleep",
@@ -110,94 +102,72 @@ def reset_description(value):
     return f"Nguyên nhân reset chưa xác định (mã {value})"
 
 
-def diagnostic_notes(row):
-    if row.get("kind") == "BOOT":
-        return [f"Reset: {reset_description(row.get('reset', ''))}"]
-    if row.get("kind") in ("LEGACY", "FIRST_FIX"):
-        return []
-    notes = []
-    fault = row.get("fault_name", "UNKNOWN")
-    kind = row.get("kind", "")
-    state = row.get("state_name", "UNKNOWN")
-
-    # Keep diagnostics focused on causes; state names remain in the state column.
+def diagnostic_note(row):
+    """Trả ghi chú về nguyên nhân của bản ghi nếu có."""
+    kind = row.get("kind")
+    if kind == "BOOT":
+        return f"Reset: {reset_description(row.get('reset', ''))}"
     if kind == "STATE":
-        if state == "READY":
-            notes.append("Tay ga ≤2%: hệ thống sẵn sàng, motor đang tắt")
-        elif state == "RELAY_WAIT":
-            notes.append("Tay ga ≥5%: relay đã bật, chờ 100 ms trước khi cấp PWM")
-        elif state == "LOCKED":
-            notes.append("Chưa thỏa điều kiện mở khóa: đưa tay ga về ≤2%")
-        else:
-            notes.append("Điều kiện điều khiển thay đổi")
-    elif kind == "START":
-        notes.append("Relay đã ổn định 100 ms; bắt đầu cấp PWM theo tay ga")
-    elif kind == "MPU_LOST":
-        notes.append("MPU6050 không có mẫu hợp lệ; motor bị ngắt an toàn")
-    elif kind == "RECOVERED":
-        notes.append("MPU6050 đã có mẫu ổn định; cần về ga ≤2% để mở lại")
-    elif kind == "CRASH":
-        notes.append("MPU6050 phát hiện nghiêng từ 60° liên tục 200 ms; motor bị khóa")
-    elif kind == "FAULT":
-        if fault == "THROTTLE_ADC":
-            notes.append("Lỗi đọc ADC tay ga")
-        elif fault == "MPU_UNAVAILABLE":
-            notes.append("Không tìm thấy MPU6050")
-        elif fault == "MPU_READ_OR_TIMEOUT":
-            notes.append("MPU6050 đọc lỗi hoặc timeout")
-        elif fault == "TASK_ALLOCATION":
-            notes.append("Không tạo được tác vụ điều khiển")
-        elif fault == "OUTPUT_OR_INIT":
-            notes.append("Lỗi khởi tạo hoặc điều khiển đầu ra")
-        else:
-            notes.append("Lỗi an toàn chưa phân loại")
-
-    return notes
+        return {
+            "READY": "Tay ga ≤2%: hệ thống sẵn sàng, motor đang tắt",
+            "RELAY_WAIT": "Tay ga ≥5%: relay đã bật, chờ 100 ms trước khi cấp PWM",
+            "LOCKED": "Chưa thỏa điều kiện mở khóa: đưa tay ga về ≤2%",
+        }.get(row.get("state_name"), "Điều kiện điều khiển thay đổi")
+    if kind == "FAULT":
+        return {
+            "THROTTLE_ADC": "Lỗi đọc ADC tay ga",
+            "MPU_UNAVAILABLE": "Không tìm thấy MPU6050",
+            "MPU_READ_OR_TIMEOUT": "MPU6050 đọc lỗi hoặc timeout",
+            "TASK_ALLOCATION": "Không tạo được tác vụ điều khiển",
+            "OUTPUT_OR_INIT": "Lỗi khởi tạo hoặc điều khiển đầu ra",
+        }.get(row.get("fault_name"), "Lỗi an toàn chưa phân loại")
+    return {
+        "START": "Relay đã ổn định 100 ms; bắt đầu cấp PWM theo tay ga",
+        "MPU_LOST": "MPU6050 không có mẫu hợp lệ; motor bị ngắt an toàn",
+        "RECOVERED": "MPU6050 đã có mẫu ổn định; cần về ga ≤2% để mở lại",
+        "CRASH": "MPU6050 phát hiện nghiêng từ 60° liên tục 200 ms; motor bị khóa",
+    }.get(kind, "")
 
 
 def compact_rows(rows):
-    """Presentation only: preserve record order and retain raw data in the log."""
-    def scaled(value, factor):
+    """Chọn cột và định dạng số để tạo bảng xuất gọn."""
+    def rounded_number(value, factor=1, digits=None):
+        """Đổi đơn vị và làm tròn số hữu hạn, để trống dữ liệu thiếu."""
         try:
             number = float(value) * factor
-            return round(number, 3) if math.isfinite(number) else ""
-        except (TypeError, ValueError):
-            return ""
-
-    def rounded_integer(value):
-        try:
-            number = float(value)
-            return int(round(number)) if math.isfinite(number) else ""
+            return round(number, digits) if math.isfinite(number) else ""
         except (TypeError, ValueError):
             return ""
 
     result = []
     for row in rows:
         legacy = row.get("kind") == "LEGACY"
-        notes = diagnostic_notes(row)
+        state = row.get("state_name")
+        if state not in STATES and state != "NOT_STORED":
+            state = "UNKNOWN"
         result.append({
             "time": row.get("time", ""),
             "session": row.get("session", ""),
-            "state": STATE_LABELS.get(row.get("state_name"), "UNKNOWN"),
-            "diagnostics": "; ".join(notes),
+            "state": STATE_LABELS.get(state, state),
+            "diagnostics": diagnostic_note(row),
             "throttle": row.get("throttle_pct", ""),
-            "pwm": scaled(row.get("pwm_permille"), 0.1),
+            "pwm": rounded_number(row.get("pwm_permille"), 0.1, 3),
             "relay": "UNKNOWN" if legacy else ("ON" if row.get("relay_command") else "OFF"),
-            "tilt": rounded_integer(row.get("tilt_deg")),
-            "roll": rounded_integer(row.get("roll_deg")),
-            "servo_cmd": rounded_integer(row.get("servo_cmd_deg")),
+            "tilt": rounded_number(row.get("tilt_deg")),
+            "roll": rounded_number(row.get("roll_deg")),
+            "servo_cmd": rounded_number(row.get("servo_cmd_deg")),
             "voltage_v": row.get("voltage_v", ""),
             "current_ma": row.get("current_ma", ""),
-            "speed_kmh(GPS)": scaled(row.get("speed_mps"), 3.6),
+            "speed_kmh(GPS)": rounded_number(row.get("speed_mps"), 3.6, 3),
             "light": row.get("light_pct", ""),
-            "lux": rounded_integer(row.get("lux")),
+            "lux": rounded_number(row.get("lux")),
             "gps_map_url": row.get("gps_map_url", ""),
         })
     return startup_rows(rows, result)
 
 
 def startup_rows(raw_rows, display_rows):
-    """Show the first known session time independently of GPS availability."""
+    """Đặt năm phiên khởi động gần nhất ở đầu bảng, kèm giờ và vị trí nếu có."""
     if not display_rows:
         return []
     starts = {}
@@ -213,7 +183,7 @@ def startup_rows(raw_rows, display_rows):
         summary = dict.fromkeys(display_rows[0], "")
         summary.update(session=session)
         summary["time"] = row.get("time", "")
-        summary["diagnostics"] = "; ".join(diagnostic_notes(row))
+        summary["diagnostics"] = diagnostic_note(row)
         if row.get("kind") == "FIRST_FIX" and row.get("gps_map_url"):
             summary["gps_map_url"] = row["gps_map_url"]
         summaries.append(summary)
@@ -227,6 +197,7 @@ def startup_rows(raw_rows, display_rows):
 
 
 def main():
+    """Đọc log Monitor và xuất bản ghi hợp lệ ra CSV."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("monitor_log", type=Path)
     parser.add_argument("-o", "--output", type=Path, default=Path("eeprom.csv"))

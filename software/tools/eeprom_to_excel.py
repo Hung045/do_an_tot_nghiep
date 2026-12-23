@@ -12,8 +12,9 @@ from export_eeprom import extract, compact_rows
 
 
 def write_excel(rows, path):
-    """Minimal OOXML workbook, with numeric cells, filters and a frozen header."""
+    """Tạo file Excel có ô số, bộ lọc, tiêu đề cố định và liên kết GPS."""
     def column(index):
+        """Đổi số cột từ 1 thành tên cột Excel như A hoặc AA."""
         result = ""
         while index:
             index, rem = divmod(index - 1, 26)
@@ -78,11 +79,12 @@ def write_excel(rows, path):
 
 
 def capture(port, baud, timeout, log_path):
+    """Đọc một lượt xuất EEPROM qua cổng COM và lưu log gốc."""
     try:
         import serial
     except ImportError:
         raise RuntimeError('Can cai thu vien: python -m pip install pyserial') from None
-    # Set control lines before opening to avoid deliberately resetting the ESP32.
+    # Đặt chân điều khiển trước khi mở cổng để tránh chủ động reset ESP32.
     connection = serial.Serial(port=None, baudrate=baud, timeout=0.3)
     connection.dtr = False
     connection.rts = False
@@ -92,12 +94,11 @@ def capture(port, baud, timeout, log_path):
         with connection, log_path.open('w', encoding='utf-8') as log:
             deadline = time.monotonic() + timeout
             next_request = time.monotonic() + 2
-            started = False
             pending = b''
-            lines = []
+            lines = None
             while time.monotonic() < deadline:
                 now = time.monotonic()
-                if not started and now >= next_request:
+                if lines is None and now >= next_request:
                     connection.write(b'\neeprom dump\n')
                     next_request = now + 5
                 pending += connection.read(connection.in_waiting or 1)
@@ -106,10 +107,9 @@ def capture(port, baud, timeout, log_path):
                     line = raw.decode('utf-8', errors='replace').rstrip('\r')
                     log.write(line + '\n')
                     if 'EEPROM DUMP BEGIN' in line:
-                        started = True
                         lines = []
                         print('Dang doc EEPROM...')
-                    if started:
+                    if lines is not None:
                         lines.append(line)
                         if 'EEPROM DUMP END' in line:
                             return '\n'.join(lines)
@@ -119,6 +119,7 @@ def capture(port, baud, timeout, log_path):
 
 
 def main():
+    """Lấy bản ghi từ ESP32 hoặc file log rồi xuất Excel."""
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
     source.add_argument('--port', help='Example: COM9; close Monitor first')
