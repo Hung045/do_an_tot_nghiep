@@ -75,16 +75,8 @@ esp_err_t MotorController::readThrottlePercent(uint32_t *percent, int *rawSample
         return ESP_ERR_INVALID_STATE;
     }
 
-    return adc_oneshot_read(adcHandle_, THROTTLE_ADC_CHANNEL, raw);
-}
-
-esp_err_t MotorController::readThrottlePercent(uint32_t *percent, int *rawSample)
-{
-    if (percent == nullptr) {
-        return ESP_ERR_INVALID_ARG;
-    }
     int raw = 0;
-    const esp_err_t err = adc_oneshot_read(adcHandle_, DEMO_THROTTLE_ADC_CHANNEL, &raw);
+    const esp_err_t err = adc_oneshot_read(adcHandle_, THROTTLE_ADC_CHANNEL, &raw);
     if (err != ESP_OK) {
         return err;
     }
