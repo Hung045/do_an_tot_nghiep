@@ -15,14 +15,14 @@ using esp_err_t = int;
 constexpr int ESP_OK = 0, ESP_FAIL = -1, ESP_ERR_INVALID_ARG = 1, ESP_ERR_INVALID_STATE = 2;
 """,
     "BoardConfig.h": """#pragma once
-#define DEMO_PWM_RESOLUTION_BITS 10
-#define DEMO_PWM_FREQUENCY_HZ 5000
-#define DEMO_THROTTLE_ADC_MIN 100
-#define DEMO_THROTTLE_ADC_MAX 3100
-#define DEMO_THROTTLE_ADC_CHANNEL 5
-#define DEMO_RELAY_GPIO 26
-#define DEMO_MOTOR_PWM_GPIO 32
-#define DEMO_RELAY_ACTIVE_LEVEL 0
+#define PWM_RESOLUTION_BITS 10
+#define PWM_FREQUENCY_HZ 5000
+#define THROTTLE_ADC_MIN 100
+#define THROTTLE_ADC_MAX 3100
+#define THROTTLE_ADC_CHANNEL 5
+#define RELAY_GPIO 26
+#define MOTOR_PWM_GPIO 32
+#define RELAY_ACTIVE_LEVEL 0
 """,
     "driver/gpio.h": """#pragma once
 #include <cstdint>
@@ -67,21 +67,21 @@ static int failStep=0, sample=0;
 static uint32_t level=99, duty=9999;
 static int result(int step) { steps.push_back(step); return failStep==step ? ESP_FAIL : ESP_OK; }
 int gpio_set_level(int pin, uint32_t value) {
-    assert(pin==DEMO_RELAY_GPIO); level=value; return result(LEVEL);
+    assert(pin==RELAY_GPIO); level=value; return result(LEVEL);
 }
 int gpio_set_direction(int pin, int mode) {
-    assert(pin==DEMO_RELAY_GPIO && mode==GPIO_MODE_OUTPUT); return result(DIRECTION);
+    assert(pin==RELAY_GPIO && mode==GPIO_MODE_OUTPUT); return result(DIRECTION);
 }
 int adc_oneshot_new_unit(const adc_oneshot_unit_init_cfg_t *cfg, adc_oneshot_unit_handle_t *handle) {
     assert(cfg->unit_id==ADC_UNIT_1 && cfg->ulp_mode==ADC_ULP_MODE_DISABLE);
     int err=result(ADC_NEW); if (err==ESP_OK) *handle=reinterpret_cast<void*>(1); return err;
 }
 int adc_oneshot_config_channel(adc_oneshot_unit_handle_t handle, int channel, const adc_oneshot_chan_cfg_t *cfg) {
-    assert(handle && channel==DEMO_THROTTLE_ADC_CHANNEL && cfg->atten==ADC_ATTEN_DB_12);
+    assert(handle && channel==THROTTLE_ADC_CHANNEL && cfg->atten==ADC_ATTEN_DB_12);
     return result(ADC_CONFIG);
 }
 int adc_oneshot_read(adc_oneshot_unit_handle_t handle, int channel, int *out) {
-    assert(handle && channel==DEMO_THROTTLE_ADC_CHANNEL);
+    assert(handle && channel==THROTTLE_ADC_CHANNEL);
     int err=result(READ); if (err==ESP_OK) *out=sample; return err;
 }
 int ledc_timer_config(const ledc_timer_config_t *cfg) {
@@ -89,7 +89,7 @@ int ledc_timer_config(const ledc_timer_config_t *cfg) {
     assert(cfg->duty_resolution==10 && cfg->freq_hz==5000); return result(TIMER);
 }
 int ledc_channel_config(const ledc_channel_config_t *cfg) {
-    assert(cfg->gpio_num==DEMO_MOTOR_PWM_GPIO && cfg->channel==LEDC_CHANNEL_0);
+    assert(cfg->gpio_num==MOTOR_PWM_GPIO && cfg->channel==LEDC_CHANNEL_0);
     assert(cfg->timer_sel==LEDC_TIMER_0 && cfg->duty==0); return result(CHANNEL);
 }
 int ledc_set_duty(int mode, int channel, uint32_t value) {
