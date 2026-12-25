@@ -73,7 +73,7 @@ python tools/eeprom_to_excel.py --log monitor.txt -o eeprom.xlsx
 python tools/export_eeprom.py monitor.txt -o eeprom.csv
 ```
 
-Năm dòng đầu dưới tiêu đề dành cho các phiên khởi động gần nhất. Cột `time` dùng giờ Việt Nam và cột `gps_map_url` chứa vị trí GPS đầu tiên của phiên khi có fix. Cột `diagnostics` giải thích các bản ghi chẩn đoán. Sau khi lưu bản xuất sự cố, dùng `eeprom arm` trong Monitor để mở lại vòng mẫu.
+Năm dòng đầu dưới tiêu đề dành cho các phiên khởi động gần nhất. Cột `time` dùng giờ Việt Nam và cột `gps_map_url` chứa vị trí GPS đầu tiên của phiên khi có fix. Cột `diagnostics` giải thích các bản ghi chẩn đoán. Sau sự cố, vòng mẫu tự mở lại khi xe chạy và các mẫu `RUNNING` tiếp tục được ghi mỗi 5 giây. Lần xuất tiếp theo sẽ đưa các mẫu mới vào Excel. Lệnh `eeprom arm` vẫn cho phép mở vòng ghi thủ công.
 
 ## Trình diễn trên sa bàn
 
