@@ -13,6 +13,7 @@ constexpr uint32_t kStartupMagic = 0x3154534AU; // JST1: dedicated startup slots
 constexpr uint32_t kLegacyMagic = 0x314D4C54U;
 constexpr uint32_t kJournalUtcStart = 1704067200U; // 2024-01-01 UTC
 constexpr uint32_t kJournalUtcEnd = 4102444800U; // 2100-01-01 UTC
+constexpr uint8_t kRunningState = 3; // Mã RUNNING trong JournalRecord.
 static_assert(AT24C512_CAPACITY_BYTES == 65536U);
 static_assert(FlightRecorder::kSlots * 64U == AT24C512_CAPACITY_BYTES);
 static_assert(FlightRecorder::kSampleSlots + FlightRecorder::kStartupSlots +
@@ -231,12 +232,18 @@ esp_err_t FlightRecorder::appendSample(JournalRecord r) {
     if(!initialized_) return ESP_ERR_INVALID_STATE;
     if(r.throttle>100 || r.pwmPermille>1000) return ESP_ERR_INVALID_ARG;
     auto err=saveMarker(); if(err!=ESP_OK) return err;
-    // Once an incident is committed, protect the complete pre-incident ring
-    // until the user exports it and explicitly runs `eeprom arm`.
-    if(frozen_) return ESP_OK;
     // The event record is the durable representation of fault/crash samples.
     // Do not add a later fault-state snapshot to the protected pre-event ring.
     if(r.state==4 || r.state==5 || (r.flags&J_CRASH)) return ESP_OK;
+    if (frozen_) {
+        // Chỉ mở lại vòng ghi khi có mẫu RUNNING sau sự cố.
+        if (r.state != kRunningState ||
+            (marker_.session == session_ && !newer(r.uptimeMs, marker_.uptimeMs))) {
+            return ESP_OK;
+        }
+        err = armHistory();
+        if (err != ESP_OK) return err;
+    }
     r.kind=JournalKind::Sample; r.sequence=sequence_+1; r.session=session_;
     err=updateStartupTime(r); if(err!=ESP_OK) return err;
     err=writeSlot(samplePhysicalSlot(sampleNext_),r); if(err!=ESP_OK) return err;

@@ -50,7 +50,7 @@ public:
     static constexpr uint16_t kSampleExtensionStart = 448, kMarkerSlot = 511;
     // Khởi tạo EEPROM và tìm vị trí ghi tiếp từ dữ liệu đã lưu.
     esp_err_t initialize();
-    // Ghi mẫu định kỳ vào vòng mẫu khi lịch sử đang mở.
+    // Ghi mẫu định kỳ, mở lại vòng ghi khi xe chạy sau sự cố.
     esp_err_t appendSample(JournalRecord record);
     // Ghi sự kiện và cập nhật vùng khởi động hoặc trạng thái lịch sử khi cần.
     esp_err_t appendEvent(JournalRecord record);

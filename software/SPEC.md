@@ -43,7 +43,7 @@ EEPROM AT24C512N có **64 KiB**, địa chỉ I²C `0x50`, trang ghi 128 byte v�
 | Sự kiện | 128 | Ghi vòng các sự kiện bật nguồn, GPS có fix lần đầu, bắt đầu chạy, đổi trạng thái, mất/phục hồi MPU, ngã và lỗi. |
 | Dấu bảo toàn | 1 | Duy trì trạng thái đóng băng hoặc mở vòng mẫu sau reset. |
 
-Sự kiện mất MPU, ngã hoặc lỗi đầu tiên đóng băng vòng mẫu. Vùng sự kiện vẫn tiếp tục ghi. Sau khi xuất dữ liệu cần giữ, dùng `eeprom arm` để mở lại vòng mẫu.
+Sự kiện mất MPU, ngã hoặc lỗi đóng băng vòng mẫu. Vùng sự kiện vẫn tiếp tục ghi. Khi xe chạy lại và có mẫu `RUNNING` sau sự cố, firmware tự mở vòng ghi và tiếp tục lấy mẫu mỗi 5 giây. Mẫu mới dần ghi đè các ô cũ theo thứ tự vòng. Có thể dùng `eeprom arm` để mở vòng ghi thủ công.
 
 Nhật ký lưu ga, PWM, relay, tilt/roll, lệnh servo và đèn, điện áp/dòng, GPS và chẩn đoán. Thời điểm được lưu theo UTC khi đã đồng bộ NTP hoặc GPS. File CSV/Excel hiển thị giờ Việt Nam (UTC+7), đặt tối đa 5 phiên khởi động gần nhất ở đầu bảng và để trống giờ hoặc link bản đồ khi phiên thiếu dữ liệu tương ứng. Xem [hướng dẫn xuất EEPROM](README.md#xuất-eeprom).
 
